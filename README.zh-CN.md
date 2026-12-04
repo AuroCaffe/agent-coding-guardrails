@@ -1,0 +1,108 @@
+# Agent Coding Guardrails
+
+**适用于 Codex、Antigravity（反重力）与 Claude Code 的零依赖生命周期 Hook 引擎。**
+
+通过「按需注入精简红线卡 + 上下文压缩自动重注入与已读规则索引 + 回复前确定性 Diff 拦截」，在不烧 Token、不反复重读的前提下，让 AI 编码规范真正落地。
+
+[English](README.md) · 简体中文 · [AI 自动安装指引 (`AGENTS.md`)](AGENTS.md)
+
+---
+
+## 解决什么痛点？
+
+单纯靠 `AGENTS.md` / `CLAUDE.md` 或口头提醒，在多仓库工程实践中常遇到 3 个问题：
+
+1. **写前忘读规范**：把全量规范塞进全局规则既占上下文又稀释注意力；靠模型自觉去读又经常漏。
+2. **长会话压缩后规则失忆**：上下文压缩会折叠之前通过工具读进来的详细规范；如果压缩后强迫全量重读，又容易掉进「重读占满窗口 → 再次压缩 → 继续重读」的死循环。
+3. **软提醒拦不住确定性低级错**：比如前端新增 `as any`、手改自动生成的汇总文件、后端写出超出生产运行时版本的语法等。
+
+---
+
+## 核心机制
+
+```mermaid
+flowchart TD
+    A["单一真源<br/>~24行红线速查卡 + config.json"] --> B["事前自动注入 Hook<br/>Codex / Claude: UserPromptSubmit<br/>Antigravity: PreInvocation"]
+    B --> C{"命中业务仓编码上下文<br/>或刚发生上下文压缩?"}
+    C -- "否 / 同周期已注入" --> D["静默放行 (0 额外 Token)"]
+    C -- "首次命中" --> E["按需注入对应红线卡 (同会话每端仅 1 次)"]
+    C -- "压缩后重注入" --> F["重注入红线卡 + 轻量「已读规则索引」<br/>(写前按需回读，不强制全读)"]
+    E --> G["Agent 编码与验证"]
+    F --> G
+    G --> H["事后拦截 Hook (Stop)<br/>扫描未提交 diff 或 15 分钟内 HEAD"]
+    H --> I{"命中确定性硬红线?<br/>(且同 diff 未拦截过)"}
+    I -- "否" --> J["正常结束回复"]
+    I -- "是" --> K["拦截并报出文件:行号，要求先修复"]
+    K --> G
+```
+
+### 核心特性
+
+- **零外部依赖 & Fail-open**：纯 Node.js（`>= 18`）内置模块，毫秒级执行；任何异常静默放行，绝不卡死正常会话。
+- **一套配置覆盖三端**：同一份 `config.json` 与红线速查卡，同时支持 **Codex**、**Antigravity**、**Claude Code**。
+- **压缩感知重注入 + 轻量已读规则索引**：
+  - 1 MB 分块流式扫描大 transcript 统计压缩次数（`compacted` / `CHECKPOINT` / `compact_boundary`）；
+  - 压缩后即便只发一句“继续”，也会把此前触碰过的 Profile 红线卡自动补回，并从最近 512 KB 工具调用提取近期实际读过的规则路径（`realpath` 去重，最多 8 条），仅提示“准备编辑代码且涉及细则时按需回读”。
+- **确定性 `Stop` 硬红线拦截**：
+  - 只检查新增行（`+`），自动跳过注释行，可选跳过测试文件与字符串字面量防误报；
+  - 兼容“刚 `git commit` 完工作区干净”的场景（15 分钟内自动扫 `HEAD`）；
+  - 双重防死循环：识别宿主重入标记 + 相同 diff 的 SHA-256 哈希最多拦截 1 次。
+- **安全增量安装器**：自动写入当前 `node` 绝对路径（规避桌面端 PATH 找不到 Volta/nvm）、自动备份并增量合并已有 `hooks.json`、支持 `--uninstall` 干净移除与 `--doctor` 状态体检。
+
+---
+
+## 三端支持矩阵
+
+| 宿主 | 事前注入事件 | 压缩事件标识 | 事后拦截事件 | 配置位置 |
+| --- | --- | --- | --- | --- |
+| **Codex** | `UserPromptSubmit` | `"type": "compacted"` | `Stop`（`decision: "block"`） | `~/.codex/hooks.json` |
+| **Antigravity** | `PreInvocation` | `"type": "CHECKPOINT"` | `Stop`（`decision: "continue"`） | `~/.gemini/config/plugins/agent-coding-guardrails/` |
+| **Claude Code** | `UserPromptSubmit` | `compact_boundary` / `compacted` | `Stop`（`decision: "block"`） | `~/.claude/settings.json` |
+
+---
+
+## 快速开始
+
+### 方式一：命令行一键安装
+
+```bash
+git clone https://github.com/AuroCaffe/agent-coding-guardrails.git
+cd agent-coding-guardrails
+
+# 选择宿主：codex | antigravity | claude | all
+node src/install.mjs --target all
+
+# 检查安装状态并跑完整测试
+node src/install.mjs --doctor
+npm test
+```
+
+### 方式二：直接让你的 AI 自动安装并按你的仓库定制
+
+把下面这句话发给 Codex / Antigravity / Claude Code：
+
+> 读取 `https://github.com/AuroCaffe/agent-coding-guardrails` 里的 `AGENTS.md`，帮我安装到本地并按我当前的工作仓库定制 `~/.config/agent-coding-guardrails/config.json`，最后跑 `npm test` 和 `--doctor` 验证。
+
+---
+
+## 自定义配置说明
+
+安装后会在 `~/.config/agent-coding-guardrails/` 生成：
+- `config.json`：全局配置与多 Profile 定义（不会覆盖已有配置，也可通过环境变量 `AGENT_GUARDRAILS_CONFIG` 指定路径）；
+- `cards/*.md`：默认预置的 `general.md`、`typescript-frontend.md`、`php-legacy.md` 红线卡模板，可按团队规范自由编辑（建议控制在 20–30 行内）。
+
+详细字段可参考 [`guardrails.config.example.json`](guardrails.config.example.json)。
+
+---
+
+## 卸载
+
+仅移除本工具注册的 Hook 条目/插件目录，完整保留你原有的其他 Hook 与自定义配置文件：
+
+```bash
+node src/install.mjs --target all --uninstall
+```
+
+## License
+
+[MIT](LICENSE)

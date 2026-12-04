@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "workspaceScopePattern": "",
+  "codingIntentPattern": "(写代码|改代码|修改|修复|实现|重构|开发|提交|commit|\\bmr\\b|\\bpr\\b|\\bbug\\b|\\bfix\\b|\\bfeat\\b|lint|typecheck|单测|测试|review|refactor|implement|patch)",
+  "advisoryOnlyPattern": "(建议吗|怎么样|有没有冲突|what do you think|should we|explain only)",
+  "nonCodeTargetPattern": "(hooks\\.json|AGENTS\\.md|CLAUDE\\.md|GEMINI\\.md|guardrails\\.config)",
+  "maxRuleIndexItems": 8,
+  "recentCommitWindowSec": 900,
+  "profiles": [
+    {
+      "id": "frontend",
+      "label": "Frontend (TypeScript / Vue / React)",
+      "cardPath": "~/.config/agent-coding-guardrails/cards/typescript-frontend.md",
+      "repoPathPattern": "(?:web-app|frontend-app|admin-fe)(?:-[A-Za-z0-9._-]+)?",
+      "promptPattern": "(frontend|前端|\\.vue\\b|\\.tsx?\\b|vitest|vue-tsc|eslint|pinia|react|组件)",
+      "rulePathPatterns": [
+        "/(?:\\.agents|\\.claude|docs)/rules/[A-Za-z0-9._/-]+\\.md"
+      ],
+      "requiredFiles": [],
+      "stopChecks": {
+        "forbiddenFilePatterns": [
+          {
+            "pattern": "(?:^|/)locales/.*all\\.json$",
+            "message": "Do not hand-edit generated locale bundle file"
+          }
+        ],
+        "forbiddenStagedPatterns": [],
+        "addedLineRules": [
+          {
+            "filePattern": "\\.(?:ts|tsx|vue)$",
+            "skipTests": true,
+            "pattern": "\\bas\\s+any\\b",
+            "message": "Forbidden `as any` assertion introduced"
+          },
+          {
+            "filePattern": "\\.(?:ts|tsx|vue)$",
+            "skipTests": true,
+            "pattern": "\\bas\\s+unknown\\s+as\\b",
+            "message": "Unjustified double assertion `as unknown as` introduced"
+          }
+        ],
+        "runPhpLint": false
+      }
+    },
+    {
+      "id": "backend-php",
+      "label": "Backend (Legacy PHP 7.2 / 7.4)",
+      "cardPath": "~/.config/agent-coding-guardrails/cards/php-legacy.md",
+      "repoPathPattern": "(?:api-server|worker-service|legacy-php)(?:-[A-Za-z0-9._-]+)?",
+      "promptPattern": "(backend|后端|\\.php\\b|composer|phpunit|laravel|hyperf|yii)",
+      "rulePathPatterns": [
+        "/(?:\\.agents|\\.claude|docs)/rules/[A-Za-z0-9._/-]+\\.md"
+      ],
+      "requiredFiles": [],
+      "stopChecks": {
+        "forbiddenFilePatterns": [],
+        "forbiddenStagedPatterns": [
+          {
+            "pattern": "^\\.env(?:\\.local)?$",
+            "message": "Local env file must not be staged or committed"
+          }
+        ],
+        "addedLineRules": [
+          {
+            "filePattern": "\\.php$",
+            "stripStrings": true,
+            "pattern": "\\?->|\\bmatch\\s*\\(|\\bstr_(?:contains|starts_with|ends_with)\\s*\\(",
+            "message": "PHP 8.0+ syntax is incompatible with PHP 7.x runtime"
+          },
+          {
+            "filePattern": "\\.php$",
+            "stripStrings": true,
+            "repoFilterPattern": "legacy-php",
+            "pattern": "\\bfn\\s*\\(|\\?\\?=|\\b(?:public|protected|private)\\s+(?:static\\s+)?\\??(?:int|float|string|bool|array|iterable|object|self|parent)\\s+\\$",
+            "message": "PHP 7.4+ syntax is incompatible with PHP 7.2 runtime"
+          }
+        ],
+        "runPhpLint": true
+      }
+    }
+  ]
+}

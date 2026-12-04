@@ -1,0 +1,116 @@
+# Agent Coding Guardrails
+
+**Zero-dependency lifecycle hooks for Codex, Antigravity, and Claude Code.**
+
+Inject high-density coding guardrail cards on demand, automatically re-inject them after context compaction with a lightweight **read-rules index**, and block deterministic rule violations right before the agent finishes replying.
+
+English · [简体中文](README.zh-CN.md) · [AI Agent Auto-Install Guide (`AGENTS.md`)](AGENTS.md)
+
+---
+
+## Why This Exists
+
+Relying solely on `AGENTS.md` / `CLAUDE.md` breaks down in real multi-repo workflows in three predictable ways:
+
+1. **Forgotten rules at turn 1** — Loading every repo rule globally burns tokens and dilutes attention, while relying on agents to remember to read them often fails.
+2. **Rule amnesia after context compaction** — System prompts survive compaction, but detailed rule files loaded via tool calls get folded away. Forcing a full re-read on every compaction creates a *re-read → fill context → compact again* loop.
+3. **Soft reminders still miss deterministic mistakes** — Even with clear instructions, models occasionally emit `as any`, touch generated files, or write syntax incompatible with legacy runtimes.
+
+## How It Works
+
+```mermaid
+flowchart TD
+    A["Single Source of Truth<br/>~24-line Guardrail Cards + config.json"] --> B["Pre-Turn Inject Hook<br/>Codex / Claude: UserPromptSubmit<br/>Antigravity: PreInvocation"]
+    B --> C{"Coding context matched<br/>or compaction occurred?"}
+    C -- "No / Already injected" --> D["Silent no-op (0 extra tokens)"]
+    C -- "First match" --> E["Inject profile guardrail card once"]
+    C -- "After compaction" --> F["Re-inject guardrail card +<br/>Read-Rules Index (read on-demand)"]
+    E --> G["Agent edits & tests code"]
+    F --> G
+    G --> H["Stop Hook<br/>Scan unstaged/staged diff or recent HEAD commit"]
+    H --> I{"Deterministic violation?<br/>(and new diff hash)"}
+    I -- "No" --> J["Finish response normally"]
+    I -- "Yes" --> K["Block once with file:line findings"]
+    K --> G
+```
+
+### Key Features
+
+- **Zero npm dependencies**: Pure Node.js (`>= 18`) built-ins only. Fast startup, fail-open by design (never breaks your chat session).
+- **Multi-host single core**: Supports **Codex**, **Antigravity**, and **Claude Code** from one shared `config.json` and guardrail card set.
+- **Compaction-aware re-injection**: Streams transcripts in 1 MB chunks to detect compaction (`compacted` / `CHECKPOINT` / `compact_boundary`) and re-injects previously active profiles even if your next message is just `"continue"`.
+- **Lightweight read-rules index (anti-re-read loop)**: On compaction, extracts recently read rule paths from the last 512 KB of tool calls (deduplicated via `realpath`, capped at 8) and reminds the agent to re-read **only** what's needed before non-trivial edits.
+- **Deterministic `Stop` guardrails**:
+  - Scans added lines (`+`) only, skipping comments and (optionally) test files & string literals.
+  - Catches fresh commits too: if the worktree is clean right after a `git commit` within 15 minutes, it inspects `git show HEAD`.
+  - Built-in dual anti-loop guards: respects host continuation flags and hashes diffs (SHA-256) so an identical diff is blocked **at most once**.
+- **Safe, idempotent installer**: Automatically resolves the absolute `node` binary path, backs up existing configs, merges hooks without clobbering yours, and supports clean `--uninstall` and `--doctor`.
+
+---
+
+## Host Support Matrix
+
+| Host | Inject Hook | Compaction Detection | Stop Hook | Config Target |
+| --- | --- | --- | --- | --- |
+| **Codex** | `UserPromptSubmit` | `"type": "compacted"` | `Stop` (`decision: "block"`) | `~/.codex/hooks.json` |
+| **Antigravity** | `PreInvocation` | `"type": "CHECKPOINT"` | `Stop` (`decision: "continue"`) | `~/.gemini/config/plugins/agent-coding-guardrails/` |
+| **Claude Code** | `UserPromptSubmit` | `compact_boundary` / `compacted` | `Stop` (`decision: "block"`) | `~/.claude/settings.json` |
+
+---
+
+## Quick Start
+
+### Option 1: Install via CLI
+
+```bash
+git clone https://github.com/AuroCaffe/agent-coding-guardrails.git
+cd agent-coding-guardrails
+
+# Pick one host: codex | antigravity | claude | all
+node src/install.mjs --target all
+
+# Verify setup & run test suite
+node src/install.mjs --doctor
+npm test
+```
+
+### Option 2: Let Your AI Agent Install & Customize It
+
+Paste this prompt to Codex, Antigravity, or Claude Code:
+
+> Read `AGENTS.md` in `https://github.com/AuroCaffe/agent-coding-guardrails`, install it for my local host(s), customize `~/.config/agent-coding-guardrails/config.json` for my repositories, and verify with `npm test` and `--doctor`.
+
+---
+
+## Configuration
+
+The installer creates a starter config at `~/.config/agent-coding-guardrails/config.json` and copies preset cards to `~/.config/agent-coding-guardrails/cards/` (existing files are never overwritten).
+
+Override the config path anytime via `AGENT_GUARDRAILS_CONFIG=/path/to/config.json`.
+
+Key profile fields in `config.json` (see [`guardrails.config.example.json`](guardrails.config.example.json)):
+
+- `cardPath`: Path to your concise (~20–30 line) Markdown guardrail card.
+- `repoPathPattern`: Regex matching target repository / worktree paths.
+- `promptPattern`: Regex matching coding prompts for that stack.
+- `rulePathPatterns`: Regexes identifying detailed rule files to include in the post-compaction read-rules index.
+- `requiredFiles`: Optional list of repo-relative files/symlinks to verify exist (warns if broken).
+- `stopChecks`:
+  - `forbiddenFilePatterns`: Files that should never be modified (e.g., generated locale bundles).
+  - `forbiddenStagedPatterns`: Files that must never be staged/committed (e.g., `.env`).
+  - `addedLineRules`: Regex rules checked on newly added lines (`filePattern`, `skipTests`, `stripStrings`, `repoFilterPattern`, `pattern`, `message`).
+  - `runPhpLint`: Optional `php -l` syntax check for touched `.php` files when `php` CLI is available.
+
+---
+
+## Uninstall
+
+Removes only hooks registered by `agent-coding-guardrails` while preserving your other hooks and custom config/cards:
+
+```bash
+node src/install.mjs --target all --uninstall
+```
+
+## License
+
+[MIT](LICENSE)

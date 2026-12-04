@@ -1,0 +1,31 @@
+{
+  "name": "agent-coding-guardrails",
+  "version": "0.1.0",
+  "description": "Zero-dependency lifecycle hooks for Codex, Antigravity, and Claude Code: on-demand guardrail cards, compaction-aware re-injection with read-rule index, and deterministic stop-time diff checks.",
+  "type": "module",
+  "license": "MIT",
+  "author": "AuroCaffe",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AuroCaffe/agent-coding-guardrails.git"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "install:codex": "node src/install.mjs --target codex",
+    "install:antigravity": "node src/install.mjs --target antigravity",
+    "install:claude": "node src/install.mjs --target claude",
+    "doctor": "node src/install.mjs --doctor"
+  },
+  "keywords": [
+    "codex",
+    "antigravity",
+    "claude-code",
+    "ai-coding",
+    "hooks",
+    "guardrails",
+    "agents"
+  ]
+}
