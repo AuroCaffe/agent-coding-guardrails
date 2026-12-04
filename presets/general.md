@@ -18,4 +18,4 @@
 ## 4. Verification & Delivery
 - Close the loop with targeted tests, typecheck, or lint; distinguish static checks from runtime verification.
 - Never stage or commit local secrets, `.env*`, or machine-local agent config files.
-- Report what changed, which rules were read, how it was verified, and any remaining risks or uncovered paths.
+- Report what changed, how it was verified, and any uncovered paths; end code-edit replies with a single-line receipt: `rules_loaded: <guardrail card and repo rule/skill files actually read>` (or `none`).

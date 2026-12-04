@@ -440,8 +440,8 @@ export function evaluateInject({
   const sections = [...missingWarnings];
   const hostTag = host === 'antigravity' ? 'Antigravity' : host === 'claude' ? 'Claude Code' : 'Codex';
   const reasonTag = isCompactedReinject
-    ? '(Context compaction detected — guardrails card re-injected)'
-    : '(Coding context detected — guardrails card auto-injected)';
+    ? '(Context compaction detected — guardrails card re-injected; after code edits, end your reply with `rules_loaded: <actual cards/rules read>`)'
+    : '(Coding context detected — guardrails card auto-injected; after code edits, end your reply with `rules_loaded: <actual cards/rules read>`)';
 
   for (const profile of matchedProfiles) {
     state.everSeen[profile.id] = true;

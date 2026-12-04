@@ -40,6 +40,7 @@ flowchart TD
 
 - **零外部依赖 & Fail-open**：纯 Node.js（`>= 18`）内置模块，毫秒级执行；任何异常静默放行，绝不卡死正常会话。
 - **一套配置覆盖三端**：同一份 `config.json` 与红线速查卡，同时支持 **Codex**、**Antigravity**、**Claude Code**。
+- **可视化 `rules_loaded:` 回执**：引导 Agent 在每次改完代码的回复末尾附一行 `rules_loaded:` 实读清单（列出实际加载的红线卡与仓库规则/Skill），规则是否生效肉眼可见、方便核对。
 - **压缩感知重注入 + 轻量已读规则索引**：
   - 1 MB 分块流式扫描大 transcript 统计压缩次数（`compacted` / `CHECKPOINT` / `compact_boundary`）；
   - 压缩后即便只发一句“继续”，也会把此前触碰过的 Profile 红线卡自动补回，并从最近 512 KB 工具调用提取近期实际读过的规则路径（`realpath` 去重，最多 8 条），仅提示“准备编辑代码且涉及细则时按需回读”。

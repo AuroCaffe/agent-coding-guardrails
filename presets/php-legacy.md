@@ -16,4 +16,4 @@
 ## 3. Git & Verification
 - Verify the real remote branch and base commit before branching or rebasing; do not assume `main` or `master`.
 - Inspect staged diff before committing; never commit `.env*` or machine-local agent integration files.
-- Run `php -l` and targeted unit/integration tests for modified files; list verified vs. unverified checks in the final report.
+- Run `php -l` and targeted unit/integration tests for modified files; end code-edit replies with a single-line receipt: `rules_loaded: <guardrail card and repo rule/skill files actually read>` (or `none`).

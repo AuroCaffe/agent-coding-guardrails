@@ -143,6 +143,7 @@ test('Codex inject: initial injection, deduplication, and compaction re-injectio
     );
     const ctx1 = JSON.parse(out1).hookSpecificOutput.additionalContext;
     assert.ok(ctx1.includes('# FE Guardrails Card'));
+    assert.ok(ctx1.includes('rules_loaded:'));
     assert.ok(!ctx1.includes('Post-Compaction Read Rules Index'));
 
     // 2. Second prompt without compaction stays silent
