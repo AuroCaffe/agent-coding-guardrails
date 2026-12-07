@@ -5,6 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import {
+  expandHome,
+  extractAbsolutePaths,
+  extractReadRulePaths,
+  resolveStateDir,
+  toPosixPath,
+} from '../src/core.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -430,6 +437,156 @@ test('Installer: idempotent merge preserves existing hooks and cleanly uninstall
     assert.equal(afterUninstall.hooks.UserPromptSubmit.length, 1);
     assert.equal(afterUninstall.hooks.UserPromptSubmit[0].hooks[0].command, 'echo user-hook');
     assert.ok(!fs.existsSync(path.join(tmpHome, '.gemini', 'config', 'plugins', 'agent-coding-guardrails')));
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('Windows path compatibility: drive letters, JSON-escaped backslashes, 8.3 short paths (~), and rule extraction', () => {
+  // expandHome supports both ~/ and ~\
+  assert.equal(expandHome('~\\cards\\fe.md', '/fake/home'), path.join('/fake/home', 'cards\\fe.md'));
+  assert.equal(toPosixPath('C:\\Users\\ADMINI~1\\repo\\.agents\\rules\\coding.md'), 'C:/Users/ADMINI~1/repo/.agents/rules/coding.md');
+
+  const rawToolLog = [
+    'read C:\\Users\\ADMINI~1\\work\\web-app\\.agents\\rules\\base-coding.md',
+    '{"Path":"C:\\\\Users\\\\Alice\\\\work\\\\web-app\\\\.agents\\\\rules\\\\git-rules.md"}',
+    'read D:/projects/web-app/.agents/rules/base-coding.md',
+  ].join('\n');
+
+  const paths = extractAbsolutePaths(rawToolLog);
+  assert.ok(paths.includes('C:\\Users\\ADMINI~1\\work\\web-app\\.agents\\rules\\base-coding.md'));
+  assert.ok(paths.includes('C:\\Users\\Alice\\work\\web-app\\.agents\\rules\\git-rules.md'));
+  assert.ok(paths.includes('D:/projects/web-app/.agents/rules/base-coding.md'));
+
+  // Extract rule paths with Windows case-insensitive dedupe & POSIX regex matching
+  const profiles = [{ rulePathPatterns: ['/\\.agents/rules/[A-Za-z0-9._/-]+\\.md$'] }];
+  const found = extractReadRulePaths(
+    'C:\\Users\\ADMINI~1\\repo\\.agents\\rules\\coding.md\nc:\\users\\admini~1\\repo\\.agents\\rules\\coding.md\nC:\\\\Users\\\\ADMINI~1\\\\repo\\\\.agents\\\\rules\\\\git.md',
+    profiles,
+    8,
+    { checkFile: (p) => p }
+  );
+  assert.equal(found.length, 2);
+  assert.equal(toPosixPath(found[0]).toLowerCase(), 'c:/users/admini~1/repo/.agents/rules/coding.md');
+  assert.equal(toPosixPath(found[1]).toLowerCase(), 'c:/users/admini~1/repo/.agents/rules/git.md');
+});
+
+test('Custom config isolates state directory and respects relative stateDir / cardPath', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acg-custom-state-'));
+  try {
+    const customDir = path.join(root, 'team-profile');
+    const defaultHome = path.join(root, 'home');
+    fs.mkdirSync(path.join(customDir, 'cards'), { recursive: true });
+    fs.mkdirSync(defaultHome, { recursive: true });
+
+    fs.writeFileSync(path.join(customDir, 'cards', 'fe.md'), '# Custom Relative Card\n');
+    const customConfigPath = path.join(customDir, 'config.json');
+    fs.writeFileSync(
+      customConfigPath,
+      JSON.stringify({
+        version: 1,
+        profiles: [
+          {
+            id: 'frontend',
+            label: 'Frontend',
+            cardPath: './cards/fe.md',
+            repoPathPattern: 'demo-fe',
+            promptPattern: 'frontend',
+          },
+        ],
+      })
+    );
+
+    const out = runAdapter(
+      CODEX_INJECT,
+      {
+        hook_event_name: 'UserPromptSubmit',
+        session_id: 'custom-sess',
+        cwd: '/tmp/demo-fe',
+        prompt: 'fix frontend bug',
+        transcript_path: '',
+      },
+      { HOME: defaultHome, AGENT_GUARDRAILS_CONFIG: customConfigPath }
+    );
+    assert.ok(JSON.parse(out).hookSpecificOutput.additionalContext.includes('# Custom Relative Card'));
+
+    // State file must be stored under customDir/state, NOT under defaultHome/.config/...
+    assert.ok(fs.existsSync(path.join(customDir, 'state', 'codex-inject-custom-sess.json')));
+    assert.ok(!fs.existsSync(path.join(defaultHome, '.config', 'agent-coding-guardrails', 'state')));
+
+    // Explicit relative config.stateDir resolves relative to config file directory
+    assert.equal(
+      resolveStateDir({ config: { _configPath: customConfigPath, stateDir: './my-state' } }),
+      path.join(customDir, 'my-state')
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Installer win32 mode: double-quoted commands, backslash deduplication, and clean uninstall', () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'acg-win-install-'));
+  try {
+    const codexDir = path.join(tmpHome, '.codex');
+    fs.mkdirSync(codexDir, { recursive: true });
+    const codexHooks = path.join(codexDir, 'hooks.json');
+    // Seed an existing Windows-style managed hook (with backslashes) + a user hook
+    fs.writeFileSync(
+      codexHooks,
+      JSON.stringify(
+        {
+          hooks: {
+            UserPromptSubmit: [
+              { hooks: [{ type: 'command', command: 'echo keep-user-hook' }] },
+              {
+                hooks: [
+                  {
+                    type: 'command',
+                    command: '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\ADMINI~1\\agent-coding-guardrails\\src\\adapters\\codex-inject.mjs"',
+                  },
+                ],
+              },
+            ],
+          },
+        },
+        null,
+        2
+      )
+    );
+
+    execFileSync(
+      NODE,
+      [
+        INSTALLER,
+        '--target',
+        'all',
+        '--home',
+        tmpHome,
+        '--platform',
+        'win32',
+        '--node',
+        'C:\\Program Files\\nodejs\\node.exe',
+      ],
+      { encoding: 'utf8' }
+    );
+
+    const merged = JSON.parse(fs.readFileSync(codexHooks, 'utf8'));
+    assert.equal(merged.hooks.UserPromptSubmit.length, 2, 'Should deduplicate old Windows backslash managed hook');
+    const cmd = merged.hooks.UserPromptSubmit[1].hooks[0].command;
+    assert.ok(cmd.startsWith('"C:\\Program Files\\nodejs\\node.exe" "'), 'Windows command must use double quotes for cmd /c');
+
+    const agyHooks = JSON.parse(
+      fs.readFileSync(path.join(tmpHome, '.gemini', 'config', 'plugins', 'agent-coding-guardrails', 'hooks.json'), 'utf8')
+    );
+    assert.ok(agyHooks['agent-coding-guardrails'].PreInvocation[0].command.startsWith('"C:\\Program Files\\nodejs\\node.exe" "'));
+
+    // Uninstall cleanly removes the Windows hook while keeping user hook
+    execFileSync(NODE, [INSTALLER, '--target', 'all', '--uninstall', '--home', tmpHome, '--platform', 'win32'], {
+      encoding: 'utf8',
+    });
+    const afterUninstall = JSON.parse(fs.readFileSync(codexHooks, 'utf8'));
+    assert.equal(afterUninstall.hooks.UserPromptSubmit.length, 1);
+    assert.equal(afterUninstall.hooks.UserPromptSubmit[0].hooks[0].command, 'echo keep-user-hook');
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }

@@ -12,13 +12,60 @@ const DEFAULT_CODING_INTENT_RE =
   /(写代码|改代码|修改|修复|实现|重构|开发|提交|commit|\bmr\b|\bpr\b|\bbug\b|\bfix\b|\bfeat\b|lint|typecheck|单测|测试|review|refactor|implement|patch)/i;
 const DEFAULT_ADVISORY_ONLY_RE = /(建议吗|怎么样|有没有冲突|what do you think|should we|explain only)/i;
 const DEFAULT_NON_CODE_TARGET_RE = /(hooks\.json|AGENTS\.md|CLAUDE\.md|GEMINI\.md|guardrails\.config)/i;
-const UNIX_ABS_PATH_RE = /\/[A-Za-z0-9._\-\u4e00-\u9fa5]+(?:\/[A-Za-z0-9._\-\u4e00-\u9fa5]+)+/g;
 
-export function expandHome(filePath) {
+// Matches Windows drive paths (including 8.3 short paths with `~`, e.g. C:\Users\ADMINI~1\...)
+// and Unix absolute paths (also allowing `~` and Unicode characters).
+const ABS_PATH_RE =
+  /(?:[A-Za-z]:[\\/][^\s"'`<>{}|*?,;()[\]]+|(?<![A-Za-z0-9_:])\/[A-Za-z0-9._~+\-\u4e00-\u9fa5]+(?:\/[A-Za-z0-9._~+\-\u4e00-\u9fa5]+)+)/g;
+
+export function toPosixPath(filePath) {
+  return typeof filePath === 'string' ? filePath.replace(/\\/g, '/') : '';
+}
+
+export function expandHome(filePath, homeDir = os.homedir()) {
   if (typeof filePath !== 'string' || !filePath) return '';
-  if (filePath === '~') return os.homedir();
-  if (filePath.startsWith('~/')) return path.join(os.homedir(), filePath.slice(2));
+  if (filePath === '~') return homeDir;
+  if (filePath.startsWith('~/') || filePath.startsWith('~\\')) {
+    return path.join(homeDir, filePath.slice(2));
+  }
   return filePath;
+}
+
+export function resolveConfigRelativePath(rawPath, configPath, homeDir = os.homedir()) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return '';
+  const expanded = expandHome(rawPath.trim(), homeDir);
+  if (path.isAbsolute(expanded) || /^[A-Za-z]:[\\/]/.test(expanded)) {
+    return expanded;
+  }
+  if (configPath) {
+    return path.resolve(path.dirname(configPath), expanded);
+  }
+  return path.resolve(expanded);
+}
+
+export function resolveStateDir({ stateDir, config } = {}) {
+  if (typeof stateDir === 'string' && stateDir.trim()) {
+    return expandHome(stateDir.trim());
+  }
+  if (typeof process.env.AGENT_GUARDRAILS_STATE_DIR === 'string' && process.env.AGENT_GUARDRAILS_STATE_DIR.trim()) {
+    return expandHome(process.env.AGENT_GUARDRAILS_STATE_DIR.trim());
+  }
+  if (typeof config?.stateDir === 'string' && config.stateDir.trim()) {
+    return resolveConfigRelativePath(config.stateDir, config._configPath);
+  }
+  if (typeof config?._configPath === 'string' && config._configPath.trim()) {
+    return path.join(path.dirname(path.resolve(config._configPath)), 'state');
+  }
+  return path.join(os.homedir(), '.config', 'agent-coding-guardrails', 'state');
+}
+
+export function extractAbsolutePaths(text) {
+  if (!text || typeof text !== 'string') return [];
+  // Normalize JSON-escaped Windows backslashes (e.g. C:\\Users\\Alice\\repo) into single backslashes
+  const normalized = text.replace(/([A-Za-z]:)\\\\/g, '$1\\').replace(/\\\\(?=[A-Za-z0-9._~+\-\u4e00-\u9fa5])/g, '\\');
+  const matches = normalized.match(ABS_PATH_RE);
+  if (!matches) return [];
+  return matches.map((m) => m.replace(/[.,;:)\]}]+$/, '')).filter(Boolean);
 }
 
 export function sanitizeId(id) {
@@ -44,7 +91,9 @@ export function readStdinSync() {
 }
 
 export function loadConfig(explicitPath) {
-  const configPath = expandHome(explicitPath || process.env.AGENT_GUARDRAILS_CONFIG || DEFAULT_CONFIG_PATH);
+  const defaultPath = path.join(os.homedir(), '.config', 'agent-coding-guardrails', 'config.json');
+  const rawPath = explicitPath || process.env.AGENT_GUARDRAILS_CONFIG || defaultPath;
+  const configPath = path.resolve(expandHome(rawPath));
   if (!configPath || !fs.existsSync(configPath)) return null;
   try {
     const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
@@ -252,10 +301,10 @@ export function readTranscriptInfo(transcriptPath, host = 'codex', maxTailBytes 
   }
 }
 
-export function extractReadRulePaths(toolTailText, profiles, maxItems = 8) {
+export function extractReadRulePaths(toolTailText, profiles, maxItems = 8, options = {}) {
   if (!toolTailText) return [];
-  const rawPaths = toolTailText.match(UNIX_ABS_PATH_RE);
-  if (!rawPaths) return [];
+  const rawPaths = extractAbsolutePaths(toolTailText);
+  if (rawPaths.length === 0) return [];
 
   const ruleRes = [];
   for (const profile of profiles) {
@@ -269,17 +318,31 @@ export function extractReadRulePaths(toolTailText, profiles, maxItems = 8) {
   }
   if (ruleRes.length === 0) return [];
 
+  const checkFile =
+    typeof options.checkFile === 'function'
+      ? options.checkFile
+      : (candidate) => {
+          if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) return null;
+          try {
+            return fs.realpathSync(candidate);
+          } catch {
+            return path.resolve(candidate);
+          }
+        };
+
   const seenReal = new Set();
   const ordered = [];
   for (let i = rawPaths.length - 1; i >= 0 && ordered.length < maxItems; i -= 1) {
-    const candidate = rawPaths[i].replace(/[.,;:]+$/, '');
-    if (!candidate.endsWith('.md')) continue;
-    if (!ruleRes.some((re) => re.test(candidate))) continue;
+    const candidate = rawPaths[i];
+    const posixCandidate = toPosixPath(candidate);
+    if (!posixCandidate.toLowerCase().endsWith('.md')) continue;
+    if (!ruleRes.some((re) => re.test(posixCandidate))) continue;
     try {
-      if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) continue;
-      const real = fs.realpathSync(candidate);
-      if (seenReal.has(real)) continue;
-      seenReal.add(real);
+      const resolved = checkFile(candidate);
+      if (!resolved) continue;
+      const dedupeKey = /^[A-Za-z]:[\\/]/.test(resolved) ? toPosixPath(resolved).toLowerCase() : resolved;
+      if (seenReal.has(dedupeKey)) continue;
+      seenReal.add(dedupeKey);
       ordered.push(candidate);
     } catch {
       // ignore inaccessible paths
@@ -302,12 +365,10 @@ function buildRuleIndexNotice(rulePaths) {
 function findMatchingGitRoots(cwd, toolTailText, repoRe) {
   if (!repoRe) return [];
   const candidates = new Set();
-  if (cwd && repoRe.test(cwd)) candidates.add(cwd);
-  const pathMatches = toolTailText ? toolTailText.match(UNIX_ABS_PATH_RE) : null;
-  if (pathMatches) {
-    for (const p of pathMatches.slice(-40)) {
-      if (repoRe.test(p)) candidates.add(p);
-    }
+  if (cwd && repoRe.test(toPosixPath(cwd))) candidates.add(cwd);
+  const pathMatches = extractAbsolutePaths(toolTailText);
+  for (const p of pathMatches.slice(-40)) {
+    if (repoRe.test(toPosixPath(p))) candidates.add(p);
   }
   const roots = new Set();
   for (const rawPath of candidates) {
@@ -319,7 +380,7 @@ function findMatchingGitRoots(cwd, toolTailText, repoRe) {
         : path.dirname(rawPath);
       if (!fs.existsSync(dir)) continue;
       const top = runGit(dir, ['rev-parse', '--show-toplevel']).trim();
-      if (top && repoRe.test(top)) roots.add(top);
+      if (top && repoRe.test(toPosixPath(top))) roots.add(top);
     } catch {
       // ignore invalid path
     }
@@ -334,16 +395,17 @@ export function evaluateInject({
   workspacePaths = [],
   prompt = '',
   transcriptPath = '',
-  stateDir = DEFAULT_STATE_DIR,
+  stateDir,
   config,
 }) {
   if (!config || !Array.isArray(config.profiles) || config.profiles.length === 0) {
     return { injectedText: '', matchedProfileIds: [], isCompactedReinject: false };
   }
 
+  const resolvedStateDir = resolveStateDir({ stateDir, config });
   const scopeRe = compileRegex(config.workspaceScopePattern, 'i');
   const allWorkspaces = [cwd, ...(Array.isArray(workspacePaths) ? workspacePaths : [])].filter(Boolean);
-  const inScope = !scopeRe || allWorkspaces.some((p) => scopeRe.test(p));
+  const inScope = !scopeRe || allWorkspaces.some((p) => scopeRe.test(toPosixPath(p)));
   if (!inScope) {
     return { injectedText: '', matchedProfileIds: [], isCompactedReinject: false };
   }
@@ -353,7 +415,7 @@ export function evaluateInject({
   const nonCodeTargetRe = compileRegex(config.nonCodeTargetPattern, 'i') || DEFAULT_NON_CODE_TARGET_RE;
 
   const safeSession = sanitizeId(sessionId);
-  const stateFile = path.join(stateDir, `${host}-inject-${safeSession}.json`);
+  const stateFile = path.join(resolvedStateDir, `${host}-inject-${safeSession}.json`);
   const rawState = loadJson(stateFile, {});
   const state = {
     injected: rawState.injected && typeof rawState.injected === 'object' ? { ...rawState.injected } : {},
@@ -385,13 +447,16 @@ export function evaluateInject({
   const matchedProfiles = [];
   const missingWarnings = [];
 
+  const cwdPosix = toPosixPath(cwd);
+  const tailPosix = toPosixPath(toolTailText);
+
   for (const profile of config.profiles) {
     if (!profile?.id) continue;
     const repoRe = compileRegex(profile.repoPathPattern, 'i');
     const promptRe = compileRegex(profile.promptPattern, 'i');
 
-    const cwdHit = Boolean(repoRe && !targetsNonCodeConfig && repoRe.test(cwd));
-    const tailHit = Boolean(repoRe && !targetsNonCodeConfig && repoRe.test(toolTailText));
+    const cwdHit = Boolean(repoRe && !targetsNonCodeConfig && repoRe.test(cwdPosix));
+    const tailHit = Boolean(repoRe && !targetsNonCodeConfig && repoRe.test(tailPosix));
     const promptHit = Boolean(hasCodingIntent && promptRe && promptRe.test(prompt));
     const reinjectHit = Boolean(isCompactedReinject && state.everSeen[profile.id]);
 
@@ -446,7 +511,7 @@ export function evaluateInject({
   for (const profile of matchedProfiles) {
     state.everSeen[profile.id] = true;
     if (state.injected[profile.id]) continue;
-    const cardPath = expandHome(profile.cardPath);
+    const cardPath = resolveConfigRelativePath(profile.cardPath, config._configPath);
     if (!cardPath || !fs.existsSync(cardPath)) continue;
     try {
       const cardText = fs.readFileSync(cardPath, 'utf8').trim();
@@ -482,7 +547,7 @@ export function parseAddedLinesFromDiff(diffText) {
 
   for (const line of diffText.split('\n')) {
     if (line.startsWith('+++ b/')) {
-      currentFile = line.slice(6).trim();
+      currentFile = toPosixPath(line.slice(6).trim());
       continue;
     }
     const hunk = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
@@ -523,14 +588,12 @@ function discoverChangedRepos({ host, cwd, toolTailText, editTailText, config })
   const sourceText = host === 'codex' ? toolTailText : editTailText || toolTailText;
   if (host === 'codex' && cwd) rawDirs.add(cwd);
 
-  const matches = sourceText ? sourceText.match(UNIX_ABS_PATH_RE) : null;
-  if (matches) {
-    for (const p of matches.slice(-40)) {
-      try {
-        rawDirs.add(fs.existsSync(p) && fs.statSync(p).isDirectory() ? p : path.dirname(p));
-      } catch {
-        rawDirs.add(path.dirname(p));
-      }
+  const matches = extractAbsolutePaths(sourceText);
+  for (const p of matches.slice(-40)) {
+    try {
+      rawDirs.add(fs.existsSync(p) && fs.statSync(p).isDirectory() ? p : path.dirname(p));
+    } catch {
+      rawDirs.add(path.dirname(p));
     }
   }
 
@@ -545,9 +608,10 @@ function discoverChangedRepos({ host, cwd, toolTailText, editTailText, config })
     const top = runGit(dir, ['rev-parse', '--show-toplevel']).trim();
     if (!top || repos.has(top)) continue;
 
+    const topPosix = toPosixPath(top);
     const matchedProfiles = config.profiles.filter((p) => {
       const re = compileRegex(p.repoPathPattern, 'i');
-      return Boolean(re && re.test(top));
+      return Boolean(re && re.test(topPosix));
     });
     if (matchedProfiles.length === 0) continue;
 
@@ -571,13 +635,13 @@ function checkRepoWithProfiles(repo) {
   const statusEntries = repo.scanHeadCommit
     ? runGit(repo.root, ['show', '--name-only', '--format=', 'HEAD'])
         .split('\n')
-        .map((s) => s.trim())
+        .map((s) => toPosixPath(s.trim()))
         .filter(Boolean)
         .map((file) => ({ staged: true, file }))
     : repo.status
         .split('\n')
         .filter((s) => s.trim())
-        .map((rawLine) => ({ staged: rawLine[0] !== ' ' && rawLine[0] !== '?', file: rawLine.slice(3).trim() }));
+        .map((rawLine) => ({ staged: rawLine[0] !== ' ' && rawLine[0] !== '?', file: toPosixPath(rawLine.slice(3).trim()) }));
 
   const issues = [];
   const seen = new Set();
@@ -620,7 +684,7 @@ function checkRepoWithProfiles(repo) {
     for (const rule of checks.addedLineRules || []) {
       if (rule.repoFilterPattern) {
         const repoFilterRe = compileRegex(rule.repoFilterPattern, 'i');
-        if (repoFilterRe && !repoFilterRe.test(repo.root)) continue;
+        if (repoFilterRe && !repoFilterRe.test(toPosixPath(repo.root))) continue;
       }
       const fileRe = compileRegex(rule.filePattern, 'i');
       const lineRe = compileRegex(rule.pattern, '');
@@ -672,7 +736,7 @@ export function evaluateStop({
   sessionId = 'default',
   cwd = '',
   transcriptPath = '',
-  stateDir = DEFAULT_STATE_DIR,
+  stateDir,
   config,
   continuationActive = false,
   terminationReason = '',
@@ -687,6 +751,7 @@ export function evaluateStop({
     return { shouldBlock: false, reason: '' };
   }
 
+  const resolvedStateDir = resolveStateDir({ stateDir, config });
   const { toolTailText, editTailText } = readTranscriptInfo(transcriptPath, host);
   const repos = discoverChangedRepos({ host, cwd, toolTailText, editTailText, config });
   if (repos.length === 0) {
@@ -711,7 +776,7 @@ export function evaluateStop({
   }
 
   const diffHash = crypto.createHash('sha256').update(hashParts.join('\n===\n')).digest('hex');
-  const stateFile = path.join(stateDir, `${host}-stop-${sanitizeId(sessionId)}.json`);
+  const stateFile = path.join(resolvedStateDir, `${host}-stop-${sanitizeId(sessionId)}.json`);
   const state = loadJson(stateFile, { lastBlockedHash: '' });
   if (state.lastBlockedHash === diffHash) {
     return { shouldBlock: false, reason: '' };

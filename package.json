@@ -1,6 +1,6 @@
 {
   "name": "agent-coding-guardrails",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Zero-dependency lifecycle hooks for Codex, Antigravity, and Claude Code: on-demand guardrail cards, compaction-aware re-injection with read-rule index, and deterministic stop-time diff checks.",
   "type": "module",
   "license": "MIT",

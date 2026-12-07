@@ -4,16 +4,32 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { resolveConfigRelativePath, resolveStateDir, toPosixPath } from './core.mjs';
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
-function quoteSingle(p) {
-  return `'${p.replace(/'/g, "'\\''")}'`;
+function quoteArg(p, platform = process.platform) {
+  if (platform === 'win32') {
+    return `"${String(p).replace(/"/g, '\\"')}"`;
+  }
+  return `'${String(p).replace(/'/g, "'\\''")}'`;
+}
+
+function buildHookCommand(nodeBin, scriptPath, platform = process.platform) {
+  return `${quoteArg(nodeBin, platform)} ${quoteArg(scriptPath, platform)}`;
 }
 
 function parseArgs(argv) {
-  const args = { target: '', uninstall: false, doctor: false, home: os.homedir(), nodeBin: process.execPath };
+  const args = {
+    target: '',
+    uninstall: false,
+    doctor: false,
+    home: os.homedir(),
+    nodeBin: process.execPath,
+    platform: process.platform,
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--target' && argv[i + 1]) {
@@ -22,6 +38,8 @@ function parseArgs(argv) {
       args.home = path.resolve(argv[++i]);
     } else if (a === '--node' && argv[i + 1]) {
       args.nodeBin = argv[++i];
+    } else if (a === '--platform' && argv[i + 1]) {
+      args.platform = argv[++i].toLowerCase();
     } else if (a === '--uninstall') {
       args.uninstall = true;
     } else if (a === '--doctor') {
@@ -41,11 +59,12 @@ Usage:
   node src/install.mjs --doctor
 
 Options:
-  --target <name>   Host to configure: codex, antigravity, claude, or all
-  --uninstall       Remove hooks registered by agent-coding-guardrails (keeps your config/cards)
-  --doctor          Check config, guardrail cards, and host hook registration
-  --node <path>     Override Node binary path (defaults to current process.execPath)
-  --home <path>     Override home directory (useful for isolated testing)
+  --target <name>       Host to configure: codex, antigravity, claude, or all
+  --uninstall           Remove hooks registered by agent-coding-guardrails (keeps your config/cards)
+  --doctor              Check config, guardrail cards, state dir, and host hook registration
+  --node <path>         Override Node binary path (defaults to current process.execPath)
+  --home <path>         Override home directory (useful for isolated testing)
+  --platform <os>       Override shell quoting style: win32, darwin, or linux
 `);
 }
 
@@ -87,14 +106,22 @@ function ensureUserConfig(homeDir) {
   return configFile;
 }
 
+const MANAGED_ADAPTER_RE =
+  /(?:^|\/)src\/adapters\/(?:codex-inject|codex-stop|antigravity|claude-code)\.mjs(?:$|["'\s])/i;
+
 function isManagedCommand(cmd) {
-  return typeof cmd === 'string' && cmd.includes('agent-coding-guardrails/src/adapters/');
+  if (typeof cmd !== 'string') return false;
+  const normalized = toPosixPath(cmd);
+  return (
+    normalized.toLowerCase().includes('agent-coding-guardrails/src/adapters/') ||
+    MANAGED_ADAPTER_RE.test(normalized)
+  );
 }
 
 function mergeArrayHookEvent(eventList, newEntry) {
   const cleaned = (Array.isArray(eventList) ? eventList : []).filter((group) => {
     const hooks = Array.isArray(group?.hooks) ? group.hooks : [];
-    return !hooks.some((h) => isManagedCommand(h?.command));
+    return !hooks.some((h) => isManagedCommand(h?.command) || isManagedCommand(h?.commandWindows));
   });
   cleaned.push(newEntry);
   return cleaned;
@@ -103,11 +130,11 @@ function mergeArrayHookEvent(eventList, newEntry) {
 function stripArrayHookEvent(eventList) {
   return (Array.isArray(eventList) ? eventList : []).filter((group) => {
     const hooks = Array.isArray(group?.hooks) ? group.hooks : [];
-    return !hooks.some((h) => isManagedCommand(h?.command));
+    return !hooks.some((h) => isManagedCommand(h?.command) || isManagedCommand(h?.commandWindows));
   });
 }
 
-function installCodex(homeDir, nodeBin, uninstall) {
+function installCodex(homeDir, nodeBin, platform, uninstall) {
   const hooksFile = path.join(homeDir, '.codex', 'hooks.json');
   if (uninstall) {
     if (!fs.existsSync(hooksFile)) {
@@ -132,7 +159,7 @@ function installCodex(homeDir, nodeBin, uninstall) {
     hooks: [
       {
         type: 'command',
-        command: `${quoteSingle(nodeBin)} ${quoteSingle(injectScript)}`,
+        command: buildHookCommand(nodeBin, injectScript, platform),
         timeout: 10,
         statusMessage: 'Injecting coding guardrails card on demand',
       },
@@ -143,7 +170,7 @@ function installCodex(homeDir, nodeBin, uninstall) {
     hooks: [
       {
         type: 'command',
-        command: `${quoteSingle(nodeBin)} ${quoteSingle(stopScript)}`,
+        command: buildHookCommand(nodeBin, stopScript, platform),
         timeout: 10,
         statusMessage: 'Checking coding guardrails on modified diff',
       },
@@ -154,7 +181,7 @@ function installCodex(homeDir, nodeBin, uninstall) {
   console.log(`[codex] Registered UserPromptSubmit + Stop hooks in ${hooksFile}`);
 }
 
-function installAntigravity(homeDir, nodeBin, uninstall) {
+function installAntigravity(homeDir, nodeBin, platform, uninstall) {
   const pluginDir = path.join(homeDir, '.gemini', 'config', 'plugins', 'agent-coding-guardrails');
   if (uninstall) {
     if (fs.existsSync(pluginDir)) {
@@ -172,12 +199,12 @@ function installAntigravity(homeDir, nodeBin, uninstall) {
   const pluginJson = {
     name: 'agent-coding-guardrails',
     displayName: 'Agent Coding Guardrails',
-    version: '0.1.0',
+    version: '0.1.1',
     description:
       'On-demand coding guardrail cards, compaction-aware re-injection with read-rule index, and stop-time deterministic diff checks.',
   };
 
-  const cmd = `${quoteSingle(nodeBin)} ${quoteSingle(adapterScript)}`;
+  const cmd = buildHookCommand(nodeBin, adapterScript, platform);
   const hooksJson = {
     'agent-coding-guardrails': {
       PreInvocation: [{ type: 'command', command: cmd, timeout: 10 }],
@@ -190,7 +217,7 @@ function installAntigravity(homeDir, nodeBin, uninstall) {
   console.log(`[antigravity] Installed native plugin in ${pluginDir}`);
 }
 
-function installClaude(homeDir, nodeBin, uninstall) {
+function installClaude(homeDir, nodeBin, platform, uninstall) {
   const settingsFile = path.join(homeDir, '.claude', 'settings.json');
   if (uninstall) {
     if (!fs.existsSync(settingsFile)) {
@@ -209,7 +236,7 @@ function installClaude(homeDir, nodeBin, uninstall) {
   const data = readJsonSafe(settingsFile, {});
   data.hooks = data.hooks || {};
 
-  const cmd = `${quoteSingle(nodeBin)} ${quoteSingle(adapterScript)}`;
+  const cmd = buildHookCommand(nodeBin, adapterScript, platform);
   data.hooks.UserPromptSubmit = mergeArrayHookEvent(data.hooks.UserPromptSubmit, {
     hooks: [{ type: 'command', command: cmd, timeout: 10 }],
   });
@@ -222,17 +249,19 @@ function installClaude(homeDir, nodeBin, uninstall) {
 }
 
 function runDoctor(homeDir) {
-  const configFile = path.join(homeDir, '.config', 'agent-coding-guardrails', 'config.json');
+  const defaultConfigFile = path.join(homeDir, '.config', 'agent-coding-guardrails', 'config.json');
+  const configFile = process.env.AGENT_GUARDRAILS_CONFIG
+    ? resolveConfigRelativePath(process.env.AGENT_GUARDRAILS_CONFIG, undefined, homeDir)
+    : defaultConfigFile;
   console.log(`Node binary: ${process.execPath} (${process.version})`);
   console.log(`Config file: ${configFile} -> ${fs.existsSync(configFile) ? 'OK' : 'MISSING'}`);
 
   if (fs.existsSync(configFile)) {
     try {
-      const cfg = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+      const cfg = { ...JSON.parse(fs.readFileSync(configFile, 'utf8')), _configPath: configFile };
+      console.log(`State dir: ${resolveStateDir({ config: cfg })}`);
       for (const p of cfg.profiles || []) {
-        const card = typeof p.cardPath === 'string' && p.cardPath.startsWith('~/')
-          ? path.join(homeDir, p.cardPath.slice(2))
-          : p.cardPath;
+        const card = resolveConfigRelativePath(p.cardPath, configFile, homeDir);
         console.log(`  Profile [${p.id}] card: ${card} -> ${card && fs.existsSync(card) ? 'OK' : 'MISSING'}`);
       }
     } catch (err) {
@@ -279,9 +308,9 @@ function main() {
   }
 
   for (const t of targets) {
-    if (t === 'codex') installCodex(args.home, args.nodeBin, args.uninstall);
-    if (t === 'antigravity') installAntigravity(args.home, args.nodeBin, args.uninstall);
-    if (t === 'claude') installClaude(args.home, args.nodeBin, args.uninstall);
+    if (t === 'codex') installCodex(args.home, args.nodeBin, args.platform, args.uninstall);
+    if (t === 'antigravity') installAntigravity(args.home, args.nodeBin, args.platform, args.uninstall);
+    if (t === 'claude') installClaude(args.home, args.nodeBin, args.platform, args.uninstall);
   }
 }
 
