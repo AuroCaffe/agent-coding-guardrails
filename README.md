@@ -4,7 +4,7 @@
 
 Inject high-density coding guardrail cards on demand, automatically re-inject them after context compaction with a lightweight **read-rules index**, and block deterministic rule violations right before the agent finishes replying.
 
-English · [简体中文](README.zh-CN.md) · [AI Agent Auto-Install Guide (`AGENTS.md`)](AGENTS.md)
+English · [简体中文](README.zh-CN.md) · [AI Agent Auto-Install Guide (`AGENTS.md`)](AGENTS.md) · [Changelog](CHANGELOG.md)
 
 ---
 
@@ -36,7 +36,7 @@ flowchart TD
 
 ### Key Features
 
-- **Zero npm dependencies**: Pure Node.js (`>= 18`) built-ins only. Fast startup, fail-open by design (never breaks your chat session).
+- **Zero npm dependencies & cross-platform**: Pure Node.js (`>= 18`) built-ins only, supporting **macOS, Linux, and Windows** (including Windows `cmd /c` double-quoted paths, drive letters, JSON-escaped backslashes, and 8.3 short paths with `~`). Fail-open by design — never breaks your chat session.
 - **Multi-host single core**: Supports **Codex**, **Antigravity**, and **Claude Code** from one shared `config.json` and guardrail card set.
 - **Auditable `rules_loaded:` receipt**: Prompts the agent to end code-edit replies with a one-line `rules_loaded:` receipt listing the actual guardrail card and repository rule/skill files read, making rule adherence immediately visible.
 - **Structured 4-point code review verdict**: Preset cards prompt code reviews (PR / MR / diff) to conclude with a concise 4-point check (`Pass / Issue / Unverified` + 1-line evidence): scope discipline, no speculative fallbacks/swallowed errors, reuse of matching existing logic, and adherence to local conventions — without adding noise to regular code edits.
@@ -88,11 +88,11 @@ Paste this prompt to Codex, Antigravity, or Claude Code:
 
 The installer creates a starter config at `~/.config/agent-coding-guardrails/config.json` and copies preset cards to `~/.config/agent-coding-guardrails/cards/` (existing files are never overwritten).
 
-Override the config path anytime via `AGENT_GUARDRAILS_CONFIG=/path/to/config.json`.
+Override the config path anytime via `AGENT_GUARDRAILS_CONFIG=/path/to/config.json` (session state automatically isolates to `<config-dir>/state`, or override via `config.stateDir` / `AGENT_GUARDRAILS_STATE_DIR`).
 
 Key profile fields in `config.json` (see [`guardrails.config.example.json`](guardrails.config.example.json)):
 
-- `cardPath`: Path to your concise (~20–30 line) Markdown guardrail card.
+- `cardPath`: Path to your concise (~20–30 line) Markdown guardrail card (supports `~/`, `~\`, or paths relative to `config.json`).
 - `repoPathPattern`: Regex matching target repository / worktree paths.
 - `promptPattern`: Regex matching coding prompts for that stack.
 - `rulePathPatterns`: Regexes identifying detailed rule files to include in the post-compaction read-rules index.
@@ -104,6 +104,17 @@ Key profile fields in `config.json` (see [`guardrails.config.example.json`](guar
   - `runPhpLint`: Optional `php -l` syntax check for touched `.php` files when `php` CLI is available.
 
 ---
+
+## Upgrade
+
+```bash
+cd agent-coding-guardrails
+git pull
+node src/install.mjs --target all
+npm test
+```
+
+> Existing `~/.config/agent-coding-guardrails/config.json` and `cards/*.md` are preserved during upgrades. See [`CHANGELOG.md`](CHANGELOG.md) for what changed and any optional preset card additions.
 
 ## Uninstall
 

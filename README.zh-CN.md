@@ -4,7 +4,7 @@
 
 通过「按需注入精简红线卡 + 上下文压缩自动重注入与已读规则索引 + 回复前确定性 Diff 拦截」，在不烧 Token、不反复重读的前提下，让 AI 编码规范真正落地。
 
-[English](README.md) · 简体中文 · [AI 自动安装指引 (`AGENTS.md`)](AGENTS.md)
+[English](README.md) · 简体中文 · [AI 自动安装指引 (`AGENTS.md`)](AGENTS.md) · [更新日志 (`CHANGELOG.md`)](CHANGELOG.md)
 
 ---
 
@@ -38,7 +38,7 @@ flowchart TD
 
 ### 核心特性
 
-- **零外部依赖 & Fail-open**：纯 Node.js（`>= 18`）内置模块，毫秒级执行；任何异常静默放行，绝不卡死正常会话。
+- **零外部依赖、跨平台 & Fail-open**：纯 Node.js（`>= 18`）内置模块，原生支持 **macOS / Linux / Windows**（兼容 Windows `cmd /c` 双引号命令、盘符/反斜杠及 `~` 8.3 短路径）；任何异常静默放行，绝不卡死正常会话。
 - **一套配置覆盖三端**：同一份 `config.json` 与红线速查卡，同时支持 **Codex**、**Antigravity**、**Claude Code**。
 - **可视化 `rules_loaded:` 回执**：引导 Agent 在每次改完代码的回复末尾附一行 `rules_loaded:` 实读清单（列出实际加载的红线卡与仓库规则/Skill），规则是否生效肉眼可见、方便核对。
 - **Code Review 四项固定结论**：预设红线卡约定仅在代码审查（PR / MR / diff）结尾输出 4 项精简结论（标「通过／有问题／未核实」并附一条依据）：是否超出需求、是否新增无依据兜底/吞错/冗余判空、是否优先复用现有逻辑、是否遵循同文件/同模块既有风格，平时写代码零打扰。
@@ -90,10 +90,23 @@ npm test
 ## 自定义配置说明
 
 安装后会在 `~/.config/agent-coding-guardrails/` 生成：
-- `config.json`：全局配置与多 Profile 定义（不会覆盖已有配置，也可通过环境变量 `AGENT_GUARDRAILS_CONFIG` 指定路径）；
-- `cards/*.md`：默认预置的 `general.md`、`typescript-frontend.md`、`php-legacy.md` 红线卡模板，可按团队规范自由编辑（建议控制在 20–30 行内）。
+- `config.json`：全局配置与多 Profile 定义（不会覆盖已有配置；也可通过环境变量 `AGENT_GUARDRAILS_CONFIG` 指定自定义路径，此时会话状态自动隔离在同级 `state/` 目录，亦可通过 `config.stateDir` 或 `AGENT_GUARDRAILS_STATE_DIR` 覆写）；
+- `cards/*.md`：默认预置的 `general.md`、`typescript-frontend.md`、`php-legacy.md` 红线卡模板（支持 `~/`、`~\` 或相对 `config.json` 的路径），可按团队规范自由编辑（建议控制在 20–30 行内）。
 
 详细字段可参考 [`guardrails.config.example.json`](guardrails.config.example.json)。
+
+---
+
+## 升级方式
+
+```bash
+cd agent-coding-guardrails
+git pull
+node src/install.mjs --target all
+npm test
+```
+
+> 升级不会覆盖你本地既有的 `config.json` 和自定义 `cards/*.md`。每次版本变化与可选同步条目见 [`CHANGELOG.md`](CHANGELOG.md)。
 
 ---
 
