@@ -39,6 +39,7 @@ flowchart TD
 - **Zero npm dependencies**: Pure Node.js (`>= 18`) built-ins only. Fast startup, fail-open by design (never breaks your chat session).
 - **Multi-host single core**: Supports **Codex**, **Antigravity**, and **Claude Code** from one shared `config.json` and guardrail card set.
 - **Auditable `rules_loaded:` receipt**: Prompts the agent to end code-edit replies with a one-line `rules_loaded:` receipt listing the actual guardrail card and repository rule/skill files read, making rule adherence immediately visible.
+- **Structured 4-point code review verdict**: Preset cards prompt code reviews (PR / MR / diff) to conclude with a concise 4-point check (`Pass / Issue / Unverified` + 1-line evidence): scope discipline, no speculative fallbacks/swallowed errors, reuse of matching existing logic, and adherence to local conventions — without adding noise to regular code edits.
 - **Compaction-aware re-injection**: Streams transcripts in 1 MB chunks to detect compaction (`compacted` / `CHECKPOINT` / `compact_boundary`) and re-injects previously active profiles even if your next message is just `"continue"`.
 - **Lightweight read-rules index (anti-re-read loop)**: On compaction, extracts recently read rule paths from the last 512 KB of tool calls (deduplicated via `realpath`, capped at 8) and reminds the agent to re-read **only** what's needed before non-trivial edits.
 - **Deterministic `Stop` guardrails**:

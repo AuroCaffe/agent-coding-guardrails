@@ -20,3 +20,4 @@
 ## 4. Verification
 - Run targeted `typecheck`, `eslint`, and unit tests for the touched scope; state clearly if any check was skipped.
 - Summarize modified files and verification evidence before committing or delivering; end code-edit replies with a single-line receipt: `rules_loaded: <guardrail card and repo rule/skill files actually read>` (or `none`).
+- When performing a code review (PR / MR / diff), end with a 4-point verdict (`Pass / Issue / Unverified` + 1-line evidence each): (1) Within scope, (2) No speculative fallbacks / swallowed errors / redundant guards, (3) Reused matching existing logic, (4) Matched local file/module conventions.

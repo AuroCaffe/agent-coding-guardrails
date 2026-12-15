@@ -17,3 +17,4 @@
 - Verify the real remote branch and base commit before branching or rebasing; do not assume `main` or `master`.
 - Inspect staged diff before committing; never commit `.env*` or machine-local agent integration files.
 - Run `php -l` and targeted unit/integration tests for modified files; end code-edit replies with a single-line receipt: `rules_loaded: <guardrail card and repo rule/skill files actually read>` (or `none`).
+- When performing a code review (PR / MR / diff), end with a 4-point verdict (`Pass / Issue / Unverified` + 1-line evidence each): (1) Within scope, (2) No speculative fallbacks / swallowed errors / redundant guards, (3) Reused matching existing logic, (4) Matched local file/module conventions.
