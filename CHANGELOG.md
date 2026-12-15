@@ -2,6 +2,19 @@
 
 All notable changes to `agent-coding-guardrails` are documented in this file.
 
+## [v0.1.3] - 2026-12-15
+
+### Added
+- **Shared `globalStopChecks` (language-agnostic common guardrails)**: Added top-level `globalStopChecks` support in `src/core.mjs` (automatically applied across every matched repository) and enabled safe, low-false-positive common defaults in `guardrails.config.example.json`:
+  - Blocks staged `.env*` secret files while allowing `.env.example`, `.env.sample`, and `.env.template`.
+  - Blocks staged private key / certificate files (`id_rsa`, `id_ed25519`, `*.pem`, `*.p12`, `*.key`).
+  - Blocks newly added hardcoded secret / private key headers (`AKIA...`, `ghp_...`, `glpat-...`, `-----BEGIN ... PRIVATE KEY-----`).
+  - Blocks unresolved Git merge conflict markers (`<<<<<<< `, `>>>>>>> `).
+- **Comment-aware rule matching (`includeComments: true`)**: Added optional `includeComments` flag to `addedLineRules` and added `debugger` + `@ts-nocheck` checks to the frontend preset in `guardrails.config.example.json`.
+- Expanded test suite to 9 tests verifying `globalStopChecks` and `includeComments`.
+
+---
+
 ## [v0.1.2] - 2026-12-15
 
 ### Added

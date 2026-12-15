@@ -6,6 +6,31 @@
   "nonCodeTargetPattern": "(hooks\\.json|AGENTS\\.md|CLAUDE\\.md|GEMINI\\.md|guardrails\\.config)",
   "maxRuleIndexItems": 8,
   "recentCommitWindowSec": 900,
+  "globalStopChecks": {
+    "forbiddenStagedPatterns": [
+      {
+        "pattern": "(?:^|/)\\.env(?:\\.(?!example$|sample$|template$).+)?$",
+        "message": "Local .env secret file must not be staged or committed"
+      },
+      {
+        "pattern": "(?:^|/)(?:id_rsa|id_ed25519|.*\\.(?:pem|p12|key))$",
+        "message": "Private key or certificate file must not be staged or committed"
+      }
+    ],
+    "addedLineRules": [
+      {
+        "skipTests": true,
+        "includeComments": true,
+        "pattern": "(?:AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|glpat-[A-Za-z0-9_-]{20,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)",
+        "message": "Possible hardcoded secret or private key detected"
+      },
+      {
+        "includeComments": true,
+        "pattern": "^(?:<{7}\\s|>{7}\\s)",
+        "message": "Unresolved Git merge conflict marker detected"
+      }
+    ]
+  },
   "profiles": [
     {
       "id": "frontend",
@@ -37,6 +62,19 @@
             "skipTests": true,
             "pattern": "\\bas\\s+unknown\\s+as\\b",
             "message": "Unjustified double assertion `as unknown as` introduced"
+          },
+          {
+            "filePattern": "\\.(?:ts|tsx|js|jsx|vue)$",
+            "skipTests": true,
+            "pattern": "\\bdebugger\\b",
+            "message": "Leftover `debugger` statement detected"
+          },
+          {
+            "filePattern": "\\.(?:ts|tsx|vue)$",
+            "skipTests": true,
+            "includeComments": true,
+            "pattern": "@ts-nocheck\\b",
+            "message": "File-wide `@ts-nocheck` bypass introduced"
           }
         ],
         "runPhpLint": false
@@ -54,12 +92,7 @@
       "requiredFiles": [],
       "stopChecks": {
         "forbiddenFilePatterns": [],
-        "forbiddenStagedPatterns": [
-          {
-            "pattern": "^\\.env(?:\\.local)?$",
-            "message": "Local env file must not be staged or committed"
-          }
-        ],
+        "forbiddenStagedPatterns": [],
         "addedLineRules": [
           {
             "filePattern": "\\.php$",

@@ -591,3 +591,57 @@ test('Installer win32 mode: double-quoted commands, backslash deduplication, and
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('globalStopChecks & includeComments: catches secrets, .env, conflict markers, debugger, @ts-nocheck while allowing .env.example', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acg-global-stop-'));
+  try {
+    const repo = path.join(root, 'web-app');
+    const cfgDir = path.join(root, 'cfg');
+    fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+    fs.mkdirSync(cfgDir, { recursive: true });
+
+    execFileSync('git', ['init', '-q'], { cwd: repo });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo });
+    fs.writeFileSync(path.join(repo, 'README.md'), '# init\n');
+    execFileSync('git', ['add', '.'], { cwd: repo });
+    execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repo });
+
+    // Load actual starter config example and point profile to our temp repo
+    const exampleCfg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'guardrails.config.example.json'), 'utf8'));
+    const cfgPath = path.join(cfgDir, 'config.json');
+    fs.writeFileSync(cfgPath, JSON.stringify(exampleCfg, null, 2));
+
+    // Stage .env.example (must pass), .env.local (must block), and source with @ts-nocheck, debugger, conflict marker, fake key
+    fs.writeFileSync(path.join(repo, '.env.example'), 'PORT=3000\n');
+    fs.writeFileSync(path.join(repo, '.env.local'), 'SECRET=123\n');
+    const fakeAwsKey = 'AKIA' + '1234567890ABCDEF';
+    fs.writeFileSync(
+      path.join(repo, 'src', 'bad.ts'),
+      [
+        '// @ts-nocheck',
+        'debugger;',
+        `const key = "${fakeAwsKey}";`,
+        '<<<<<<< HEAD',
+      ].join('\n') + '\n'
+    );
+    execFileSync('git', ['add', '.env.example', '.env.local', 'src/bad.ts'], { cwd: repo });
+
+    const out = JSON.parse(
+      runAdapter(
+        CODEX_STOP,
+        { session_id: 'global-stop-1', cwd: repo, transcript_path: '', stop_hook_active: false },
+        { AGENT_GUARDRAILS_CONFIG: cfgPath }
+      )
+    );
+    assert.equal(out.decision, 'block');
+    assert.ok(out.reason.includes('.env.local'), 'Should catch .env.local');
+    assert.ok(!out.reason.includes('.env.example'), 'Should allow .env.example');
+    assert.ok(out.reason.includes('@ts-nocheck'), 'Should catch @ts-nocheck comment bypass');
+    assert.ok(out.reason.includes('debugger'), 'Should catch debugger statement');
+    assert.ok(out.reason.includes('hardcoded secret'), 'Should catch AWS key pattern');
+    assert.ok(out.reason.includes('merge conflict'), 'Should catch conflict marker');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -199,7 +199,7 @@ function installAntigravity(homeDir, nodeBin, platform, uninstall) {
   const pluginJson = {
     name: 'agent-coding-guardrails',
     displayName: 'Agent Coding Guardrails',
-    version: '0.1.2',
+    version: '0.1.3',
     description:
       'On-demand coding guardrail cards, compaction-aware re-injection with read-rule index, and stop-time deterministic diff checks.',
   };

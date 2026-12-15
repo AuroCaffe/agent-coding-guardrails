@@ -625,7 +625,7 @@ function discoverChangedRepos({ host, cwd, toolTailText, editTailText, config })
   return [...repos.values()];
 }
 
-function checkRepoWithProfiles(repo) {
+function checkRepoWithProfiles(repo, globalStopChecks) {
   const diffUnstaged = repo.scanHeadCommit ? '' : runGit(repo.root, ['diff', '-U0', '--no-color']);
   const diffStaged = repo.scanHeadCommit
     ? runGit(repo.root, ['show', '--format=', '-U0', '--no-color', 'HEAD'])
@@ -654,11 +654,17 @@ function checkRepoWithProfiles(repo) {
     issues.push(msg);
   };
 
+  const checkSets = [];
+  if (globalStopChecks && typeof globalStopChecks === 'object') {
+    checkSets.push({ tag: 'Common', checks: globalStopChecks });
+  }
   for (const profile of repo.profiles) {
-    const checks = profile.stopChecks;
-    if (!checks || typeof checks !== 'object') continue;
-    const tag = profile.label || profile.id;
+    if (profile.stopChecks && typeof profile.stopChecks === 'object') {
+      checkSets.push({ tag: profile.label || profile.id, checks: profile.stopChecks });
+    }
+  }
 
+  for (const { tag, checks } of checkSets) {
     if (checks.runPhpLint) shouldRunPhpLint = true;
 
     for (const rule of checks.forbiddenFilePatterns || []) {
@@ -693,7 +699,7 @@ function checkRepoWithProfiles(repo) {
       for (const item of added) {
         if (fileRe && !fileRe.test(item.file)) continue;
         if (rule.skipTests && isTestFile(item.file)) continue;
-        if (isCommentLine(item.content)) continue;
+        if (!rule.includeComments && isCommentLine(item.content)) continue;
         const targetText = rule.stripStrings
           ? item.content.replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"/g, '""')
           : item.content;
@@ -761,7 +767,7 @@ export function evaluateStop({
   const allIssues = [];
   const hashParts = [];
   for (const repo of repos) {
-    const res = checkRepoWithProfiles(repo);
+    const res = checkRepoWithProfiles(repo, config.globalStopChecks);
     hashParts.push(`${repo.root}\n${res.diffFingerprint}`);
     if (res.issues.length > 0) {
       allIssues.push(

@@ -90,18 +90,20 @@ The installer creates a starter config at `~/.config/agent-coding-guardrails/con
 
 Override the config path anytime via `AGENT_GUARDRAILS_CONFIG=/path/to/config.json` (session state automatically isolates to `<config-dir>/state`, or override via `config.stateDir` / `AGENT_GUARDRAILS_STATE_DIR`).
 
-Key profile fields in `config.json` (see [`guardrails.config.example.json`](guardrails.config.example.json)):
+Key configuration fields in `config.json` (see [`guardrails.config.example.json`](guardrails.config.example.json)):
 
-- `cardPath`: Path to your concise (~20–30 line) Markdown guardrail card (supports `~/`, `~\`, or paths relative to `config.json`).
-- `repoPathPattern`: Regex matching target repository / worktree paths.
-- `promptPattern`: Regex matching coding prompts for that stack.
-- `rulePathPatterns`: Regexes identifying detailed rule files to include in the post-compaction read-rules index.
-- `requiredFiles`: Optional list of repo-relative files/symlinks to verify exist (warns if broken).
-- `stopChecks`:
-  - `forbiddenFilePatterns`: Files that should never be modified (e.g., generated locale bundles).
-  - `forbiddenStagedPatterns`: Files that must never be staged/committed (e.g., `.env`).
-  - `addedLineRules`: Regex rules checked on newly added lines (`filePattern`, `skipTests`, `stripStrings`, `repoFilterPattern`, `pattern`, `message`).
-  - `runPhpLint`: Optional `php -l` syntax check for touched `.php` files when `php` CLI is available.
+- `globalStopChecks`: Shared repo-agnostic `Stop` checks applied to every matched repo automatically — starter config blocks staged `.env*` secrets (allowing `.env.example` / `.env.sample` / `.env.template`), private key files (`id_rsa`, `id_ed25519`, `*.pem`, `*.key`), obvious hardcoded keys, and unresolved Git merge conflict markers (`<<<<<<< ` / `>>>>>>> `).
+- `profiles[]`:
+  - `cardPath`: Path to your concise (~20–30 line) Markdown guardrail card (supports `~/`, `~\`, or paths relative to `config.json`).
+  - `repoPathPattern`: Regex matching target repository / worktree paths.
+  - `promptPattern`: Regex matching coding prompts for that stack.
+  - `rulePathPatterns`: Regexes identifying detailed rule files to include in the post-compaction read-rules index.
+  - `requiredFiles`: Optional list of repo-relative files/symlinks to verify exist (warns if broken).
+  - `stopChecks`:
+    - `forbiddenFilePatterns`: Files that should never be modified (e.g., generated locale bundles).
+    - `forbiddenStagedPatterns`: Files that must never be staged/committed.
+    - `addedLineRules`: Regex rules checked on newly added lines (`filePattern`, `skipTests`, `includeComments`, `stripStrings`, `repoFilterPattern`, `pattern`, `message` — frontend preset includes `as any`, `as unknown as`, `debugger`, and `@ts-nocheck`).
+    - `runPhpLint`: Optional `php -l` syntax check for touched `.php` files when `php` CLI is available.
 
 ---
 

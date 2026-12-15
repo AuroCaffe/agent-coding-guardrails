@@ -90,7 +90,9 @@ npm test
 ## 自定义配置说明
 
 安装后会在 `~/.config/agent-coding-guardrails/` 生成：
-- `config.json`：全局配置与多 Profile 定义（不会覆盖已有配置；也可通过环境变量 `AGENT_GUARDRAILS_CONFIG` 指定自定义路径，此时会话状态自动隔离在同级 `state/` 目录，亦可通过 `config.stateDir` 或 `AGENT_GUARDRAILS_STATE_DIR` 覆写）；
+- `config.json`：全局配置与多 Profile 定义（不会覆盖已有配置；也可通过环境变量 `AGENT_GUARDRAILS_CONFIG` 指定自定义路径，此时会话状态自动隔离在同级 `state/` 目录，亦可通过 `config.stateDir` 或 `AGENT_GUARDRAILS_STATE_DIR` 覆写）：
+  - **`globalStopChecks`（跨语言公共拦截）**：自动作用于所有命中的仓库，开箱默认拦 `.env*` 本地密钥文件（精确放行 `.env.example` / `.env.sample` / `.env.template`）、私钥/证书文件（`id_rsa` / `id_ed25519` / `*.pem` / `*.key`）、明显硬编码密钥/私钥头以及未解决的 Git 合并冲突标记（`<<<<<<< ` / `>>>>>>> `）；
+  - **`profiles[].stopChecks`（按技术栈拦截）**：前端预设默认拦 `locales/**/all.json`、`as any`、`as unknown as`、`debugger`、`@ts-nocheck`（支持 `includeComments: true`）；老 PHP 预设默认拦低版本不兼容语法与 `php -l` 语法错；
 - `cards/*.md`：默认预置的 `general.md`、`typescript-frontend.md`、`php-legacy.md` 红线卡模板（支持 `~/`、`~\` 或相对 `config.json` 的路径），可按团队规范自由编辑（建议控制在 20–30 行内）。
 
 详细字段可参考 [`guardrails.config.example.json`](guardrails.config.example.json)。
