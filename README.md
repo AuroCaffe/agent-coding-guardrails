@@ -14,7 +14,7 @@ Relying solely on `AGENTS.md` / `CLAUDE.md` breaks down in real multi-repo workf
 
 1. **Forgotten rules at turn 1** — Loading every repo rule globally burns tokens and dilutes attention, while relying on agents to remember to read them often fails.
 2. **Rule amnesia after context compaction** — System prompts survive compaction, but detailed rule files loaded via tool calls get folded away. Forcing a full re-read on every compaction creates a *re-read → fill context → compact again* loop.
-3. **Soft reminders still miss deterministic mistakes** — Even with clear instructions, models occasionally emit `as any`, touch generated files, or write syntax incompatible with legacy runtimes.
+3. **Soft reminders still miss deterministic mistakes** — Even with clear instructions, models occasionally stage `.env` / private keys, hardcode secrets, leave unresolved Git conflict markers, slip `as any` / `@ts-nocheck` / `debugger` into diffs, edit generated files, or write syntax incompatible with production runtimes.
 
 ## How It Works
 
@@ -104,6 +104,12 @@ Key configuration fields in `config.json` (see [`guardrails.config.example.json`
     - `forbiddenStagedPatterns`: Files that must never be staged/committed.
     - `addedLineRules`: Regex rules checked on newly added lines (`filePattern`, `skipTests`, `includeComments`, `stripStrings`, `repoFilterPattern`, `pattern`, `message` — frontend preset includes `as any`, `as unknown as`, `debugger`, and `@ts-nocheck`).
     - `runPhpLint`: Optional `php -l` syntax check for touched `.php` files when `php` CLI is available.
+
+### Adding Your Own Rules
+
+- **Deterministic `Stop` checks**: Add cross-repo rules to top-level `globalStopChecks`, or stack/repo-specific rules to `profiles[].stopChecks` (e.g., blocking generated files like `*.pb.go`, `FOR UPDATE`, `eslint-disable`, or debug leftovers; set `"includeComments": true` when matching comment directives). Keep only near-zero false-positive patterns in `Stop` hooks.
+- **Semantic / style guardrails**: Edit your concise cards in `~/.config/agent-coding-guardrails/cards/*.md` (keep them ~20–30 lines with hard bans + pointers to full docs).
+- **New language / repo profiles (Python, Go, Java, etc.)**: Append a new entry to `profiles[]` in `~/.config/agent-coding-guardrails/config.json`, then run `node src/install.mjs --doctor` to verify paths.
 
 ---
 

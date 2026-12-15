@@ -14,7 +14,7 @@
 
 1. **写前忘读规范**：把全量规范塞进全局规则既占上下文又稀释注意力；靠模型自觉去读又经常漏。
 2. **长会话压缩后规则失忆**：上下文压缩会折叠之前通过工具读进来的详细规范；如果压缩后强迫全量重读，又容易掉进「重读占满窗口 → 再次压缩 → 继续重读」的死循环。
-3. **软提醒拦不住确定性低级错**：比如前端新增 `as any`、手改自动生成的汇总文件、后端写出超出生产运行时版本的语法等。
+3. **软提醒拦不住确定性低级错**：比如误暂存 `.env` / 私钥或硬编码密钥、残留 Git 合并冲突标记、前端写出 `as any` / `@ts-nocheck` / `debugger` 或手改自动生成文件、后端写出超出生产运行时版本的语法等。
 
 ---
 
@@ -96,6 +96,15 @@ npm test
 - `cards/*.md`：默认预置的 `general.md`、`typescript-frontend.md`、`php-legacy.md` 红线卡模板（支持 `~/`、`~\` 或相对 `config.json` 的路径），可按团队规范自由编辑（建议控制在 20–30 行内）。
 
 详细字段可参考 [`guardrails.config.example.json`](guardrails.config.example.json)。
+
+### 如何补充你自己的规则？
+
+- **补充确定性硬拦截（`Stop` Hook）**：
+  - **跨语言/跨仓库通用**（如禁暂存自定义密钥文件、禁硬编码前缀）：加到 `~/.config/agent-coding-guardrails/config.json` 顶层的 `globalStopChecks`；
+  - **按仓库/技术栈生效**（如禁改 `*.pb.go` / 生成产物、禁新增 `FOR UPDATE`、`console.log(`、`eslint-disable` 等）：加到对应 `profiles[].stopChecks`（匹配注释中的指令时加 `"includeComments": true`）；
+  - **选规则原则**：只放靠文件名或新增行正则就能 100% 确定判错的项，避免误报。
+- **补充语义/风格类红线**（如组件复用、分层约定、发布规范）：直接编辑 `~/.config/agent-coding-guardrails/cards/*.md`（建议控制在 20–30 行内，写清最痛禁令 + 完整规范文档入口）。
+- **新增其他语言 Profile（Python / Go / Java 等）**：在 `config.json` 的 `profiles[]` 中追加一项并指向新卡片，修改后运行 `node src/install.mjs --doctor` 确认配置与卡片路径均为 `OK`。
 
 ---
 
