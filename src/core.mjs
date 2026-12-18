@@ -90,22 +90,38 @@ export function readStdinSync() {
   }
 }
 
-function validExtraProfile(profile) {
-  if (typeof profile?.id !== 'string' || !profile.id.trim()) return false;
+function invalidProfileField(profile) {
+  if (typeof profile?.id !== 'string' || !profile.id.trim()) return 'id';
   if (profile.requiredFiles) {
     if (!Array.isArray(profile.requiredFiles) || profile.requiredFiles.some((file) => typeof file !== 'string')) {
-      return false;
+      return 'requiredFiles';
     }
+  }
+  for (const key of ['repoPathPattern', 'promptPattern']) {
+    if (key in profile && !compileRegex(profile[key])) return key;
+  }
+  if ('rulePathPatterns' in profile) {
+    const patterns = profile.rulePathPatterns;
+    if (!Array.isArray(patterns) || patterns.some((pattern) => !compileRegex(pattern))) return 'rulePathPatterns';
   }
   for (const key of ['forbiddenFilePatterns', 'forbiddenStagedPatterns', 'addedLineRules']) {
     const rules = profile.stopChecks?.[key];
-    if (rules && (!Array.isArray(rules) || rules.some((rule) => !rule || typeof rule !== 'object'))) return false;
+    if (rules === undefined) continue;
+    if (!Array.isArray(rules)) return `stopChecks.${key}`;
+    for (const [index, rule] of rules.entries()) {
+      const field = `stopChecks.${key}[${index}]`;
+      if (!compileRegex(rule?.pattern, key === 'addedLineRules' ? '' : 'i')) return `${field}.pattern`;
+      if (key === 'addedLineRules') {
+        for (const filter of ['filePattern', 'repoFilterPattern']) {
+          if (filter in rule && !compileRegex(rule[filter])) return `${field}.${filter}`;
+        }
+      }
+    }
   }
-  return true;
+  return null;
 }
 
-function appendProfiles(configPath, profiles, warn) {
-  const dir = path.join(path.dirname(configPath), 'profiles.d');
+function appendProfiles(dir, profiles, warn) {
   if (!fs.existsSync(dir)) return;
   let names;
   try {
@@ -124,8 +140,9 @@ function appendProfiles(configPath, profiles, warn) {
     const data = loadJson(path.join(dir, name), null);
     const entries = Array.isArray(data?.profiles) ? data.profiles : [data];
     for (const profile of entries) {
-      if (!validExtraProfile(profile)) {
-        warn(`Skipping invalid profile in ${name}`);
+      const invalidField = invalidProfileField(profile);
+      if (invalidField) {
+        warn(`Skipping invalid profile in ${name}: ${invalidField}`);
       } else if (ids.has(profile.id)) {
         warn(`Skipping duplicate profile [${profile.id}] in ${name}`);
       } else {
@@ -136,17 +153,21 @@ function appendProfiles(configPath, profiles, warn) {
   }
 }
 
-export function loadConfig(explicitPath, warn = () => {}) {
-  const defaultPath = path.join(os.homedir(), '.config', 'agent-coding-guardrails', 'config.json');
+export function loadConfig(explicitPath, warn = () => {}, homeDir = os.homedir()) {
+  const defaultPath = path.join(homeDir, '.config', 'agent-coding-guardrails', 'config.json');
   const rawPath = explicitPath || process.env.AGENT_GUARDRAILS_CONFIG || defaultPath;
-  const configPath = path.resolve(expandHome(rawPath));
+  const configPath = path.resolve(expandHome(rawPath, homeDir));
   if (!configPath || !fs.existsSync(configPath)) return null;
   try {
     const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
     if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.profiles)) {
       return null;
     }
-    appendProfiles(configPath, parsed.profiles, warn);
+    // A custom config may live alongside files controlled by a checkout.
+    const dir = parsed.profilesDir === undefined && configPath === defaultPath
+      ? path.join(path.dirname(configPath), 'profiles.d')
+      : resolveConfigRelativePath(parsed.profilesDir, configPath, homeDir);
+    if (dir) appendProfiles(dir, parsed.profiles, warn);
     return { ...parsed, _configPath: configPath };
   } catch {
     return null;
@@ -198,12 +219,29 @@ function compactionRegexForHost(host) {
   return /"type"\s*:\s*"compacted"/g;
 }
 
-function extractToolTextFromLine(line, host) {
-  const texts = [];
-  let isEditOrCommit = false;
+// Record the command's target, excluding paths in other commands or commit messages.
+function collectGitWrites(command, workdir, edits, commits) {
+  if (typeof command !== 'string') return;
+  let dir = workdir || '.';
+  for (const part of command.split(/&&|\|\||[;\n]/)) {
+    const cd = part.match(/^\s*cd\s+("[^"]+"|'[^']+'|\S+)\s*$/);
+    if (cd) {
+      const target = cd[1].replace(/^["']|["']$/g, '');
+      dir = path.isAbsolute(target) ? target : path.join(dir, target);
+      continue;
+    }
+    const git = part.match(/^\s*git\s+(?:-C\s+("[^"]+"|'[^']+'|\S+)\s+)?(add|commit)(?:\s|$)/);
+    if (!git) continue;
+    const target = git[1] ? git[1].replace(/^["']|["']$/g, '') : '.';
+    const repo = path.isAbsolute(target) ? target : path.join(dir, target);
+    edits.push(repo);
+    if (git[2] === 'commit') commits.add(repo);
+  }
+}
 
+function extractToolTextFromLine(line, host, texts, edits, commits) {
   if (host === 'antigravity') {
-    if (!line.includes('"tool_calls"')) return { texts, isEditOrCommit };
+    if (!line.includes('"tool_calls"')) return;
     try {
       const obj = JSON.parse(line);
       for (const tc of obj?.tool_calls || []) {
@@ -224,21 +262,20 @@ function extractToolTextFromLine(line, host) {
         }
         const joined = collected.join('\n');
         texts.push(joined);
-        if (name === 'edit_file' || name === 'write_file' || /\bgit\b[^\n]*\bcommit\b/.test(joined)) {
-          isEditOrCommit = true;
+        if (name === 'edit_file' || name === 'write_file') {
+          edits.push(typeof args.Path === 'string' ? args.Path.replace(/^"|"$/g, '') : joined);
+        } else if (name === 'run_command') {
+          collectGitWrites(args.CommandLine || joined, args.Cwd, edits, commits);
         }
       }
     } catch {
       texts.push(line);
-      if (line.includes('edit_file') || line.includes('write_file') || /\bgit\b[^\n]*\bcommit\b/.test(line)) {
-        isEditOrCommit = true;
-      }
     }
-    return { texts, isEditOrCommit };
+    return;
   }
 
   if (host === 'claude') {
-    if (!line.includes('"tool_use"')) return { texts, isEditOrCommit };
+    if (!line.includes('"tool_use"')) return;
     try {
       const obj = JSON.parse(line);
       const blocks = Array.isArray(obj?.message?.content)
@@ -251,57 +288,60 @@ function extractToolTextFromLine(line, host) {
         const name = String(block?.name || '');
         const raw = typeof block?.input === 'string' ? block.input : JSON.stringify(block?.input || {});
         texts.push(raw);
-        if (/^(?:Edit|Write|MultiEdit|NotebookEdit)$/i.test(name) || /\bgit\b[^\n]*\bcommit\b/.test(raw)) {
-          isEditOrCommit = true;
+        if (/^(?:Edit|Write|MultiEdit|NotebookEdit)$/i.test(name)) {
+          edits.push(block.input?.file_path || block.input?.notebook_path || raw);
+        } else if (name === 'Bash') {
+          collectGitWrites(block.input?.command || raw, block.input?.cwd, edits, commits);
         }
       }
     } catch {
       texts.push(line);
     }
-    return { texts, isEditOrCommit };
+    return;
   }
 
   // Default: Codex transcript format
   if (!line.includes('"function_call"') && !line.includes('"custom_tool_call"')) {
-    return { texts, isEditOrCommit };
+    return;
   }
   try {
     const obj = JSON.parse(line);
     const pl = obj?.payload;
     const name = String(pl?.name || '');
     const rawArg = pl?.arguments ?? pl?.input ?? '';
-    let normalized = '';
+    let args = rawArg;
     if (typeof rawArg === 'string') {
       try {
-        const inner = JSON.parse(rawArg);
-        normalized = typeof inner === 'string' ? inner : JSON.stringify(inner);
+        args = JSON.parse(rawArg);
       } catch {
-        normalized = rawArg;
+        // Custom tool calls can contain a plain-text patch.
       }
-    } else {
-      normalized = JSON.stringify(rawArg);
     }
-    texts.push(normalized);
-    if (
-      /apply_patch|edit|write/i.test(name) ||
-      /\bgit\b[^\n]*\bcommit\b/.test(normalized) ||
-      /apply_patch/i.test(normalized)
-    ) {
-      isEditOrCommit = true;
+    texts.push(typeof args === 'string' ? args : JSON.stringify(args));
+    const input = typeof args === 'string' ? args : args?.cmd || args?.command || args?.input || args?.patch;
+    if (typeof input === 'string' && (name === 'apply_patch' || input.includes('*** Begin Patch'))) {
+      for (const target of input.matchAll(/^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gm)) {
+        edits.push(args.workdir && !path.isAbsolute(target[1]) ? path.join(args.workdir, target[1]) : target[1]);
+      }
+    } else if (/^(?:edit|write)(?:_file)?$/i.test(name)) {
+      edits.push(args.file_path || args.path || input);
+    } else {
+      collectGitWrites(input, args?.workdir, edits, commits);
     }
   } catch {
     texts.push(line);
   }
-  return { texts, isEditOrCommit };
 }
 
 export function readTranscriptInfo(transcriptPath, host = 'codex', maxTailBytes = 512 * 1024) {
+  const commits = new Set();
+  const empty = { compactedCount: 0, toolTailText: '', editTailText: '', commits };
   if (!transcriptPath || typeof transcriptPath !== 'string') {
-    return { compactedCount: 0, toolTailText: '', editTailText: '' };
+    return empty;
   }
   try {
     const stat = fs.statSync(transcriptPath);
-    if (!stat.isFile()) return { compactedCount: 0, toolTailText: '', editTailText: '' };
+    if (!stat.isFile()) return empty;
     const fd = fs.openSync(transcriptPath, 'r');
     try {
       const compactRe = compactionRegexForHost(host);
@@ -329,22 +369,20 @@ export function readTranscriptInfo(transcriptPath, host = 'codex', maxTailBytes 
       const editToolTexts = [];
 
       for (const line of rawTail.split('\n')) {
-        const { texts, isEditOrCommit } = extractToolTextFromLine(line, host);
-        if (texts.length === 0) continue;
-        allToolTexts.push(...texts);
-        if (isEditOrCommit) editToolTexts.push(...texts);
+        extractToolTextFromLine(line, host, allToolTexts, editToolTexts, commits);
       }
 
       return {
         compactedCount,
         toolTailText: allToolTexts.join('\n'),
         editTailText: editToolTexts.join('\n'),
+        commits,
       };
     } finally {
       fs.closeSync(fd);
     }
   } catch {
-    return { compactedCount: 0, toolTailText: '', editTailText: '' };
+    return empty;
   }
 }
 
@@ -429,30 +467,45 @@ function selectProfiles(profiles, matches, allowFallback = () => true) {
   return matched.length ? matched : profiles.filter((p) => p?.fallback === true && allowFallback(p));
 }
 
-function findMatchingGitRoots(cwd, toolTailText, repoRe) {
-  if (!repoRe) return [];
-  const candidates = new Set();
-  if (cwd && repoRe.test(toPosixPath(cwd))) candidates.add(cwd);
-  const pathMatches = extractAbsolutePaths(toolTailText);
-  for (const p of pathMatches.slice(-40)) {
-    if (repoRe.test(toPosixPath(p))) candidates.add(p);
-  }
-  const roots = new Set();
-  for (const rawPath of candidates) {
-    try {
-      const dir = fs.existsSync(rawPath)
-        ? fs.statSync(rawPath).isDirectory()
-          ? rawPath
-          : path.dirname(rawPath)
-        : path.dirname(rawPath);
-      if (!fs.existsSync(dir)) continue;
-      const top = runGit(dir, ['rev-parse', '--show-toplevel']).trim();
-      if (top && repoRe.test(toPosixPath(top))) roots.add(top);
-    } catch {
-      // ignore invalid path
+export function matchesWorkspaceScope(root, scopeRe) {
+  return !scopeRe || scopeRe.test(toPosixPath(root));
+}
+
+function discoverGitRoots({ cwd, workspacePaths, editTailText, commits, scopeRe }) {
+  const roots = new Map();
+  const dirs = new Map();
+  const addDir = (dir, committed) => {
+    if (!dirs.has(dir)) dirs.set(dir, gitRoot(dir));
+    const root = dirs.get(dir);
+    if (root && matchesWorkspaceScope(root, scopeRe)) {
+      roots.set(root, committed || roots.get(root) === true);
+    }
+  };
+
+  let workspaces = cwd ? [cwd] : [];
+  if (cwd) addDir(cwd, commits.has('.'));
+  // With multiple workspaces and no active Git cwd, use the edit targets to identify the repository.
+  if (!roots.size && workspacePaths.length) {
+    workspaces = workspacePaths.filter((dir) => typeof dir === 'string' && dir);
+    if (workspaces.length === 1 || !editTailText) {
+      for (const dir of workspaces) addDir(dir, commits.has('.'));
     }
   }
-  return [...roots];
+
+  for (const file of editTailText.split('\n').slice(-40)) {
+    if (!file || file === '.') continue;
+    const paths = path.isAbsolute(file) ? [file] : workspaces.map((dir) => path.resolve(dir, file));
+    for (const target of paths) {
+      try {
+        const stat = fs.statSync(target, { throwIfNoEntry: false });
+        if (!stat && paths.length > 1) continue;
+        addDir(stat?.isDirectory() ? target : path.dirname(target), commits.has(file));
+      } catch {
+        // Ignore inaccessible paths from the transcript.
+      }
+    }
+  }
+  return roots;
 }
 
 export function evaluateInject({
@@ -471,11 +524,6 @@ export function evaluateInject({
 
   const resolvedStateDir = resolveStateDir({ stateDir, config });
   const scopeRe = compileRegex(config.workspaceScopePattern, 'i');
-  const allWorkspaces = [cwd, ...(Array.isArray(workspacePaths) ? workspacePaths : [])].filter(Boolean);
-  const inScope = !scopeRe || allWorkspaces.some((p) => scopeRe.test(toPosixPath(p)));
-  if (!inScope) {
-    return { injectedText: '', matchedProfileIds: [], isCompactedReinject: false };
-  }
 
   const codingIntentRe = compileRegex(config.codingIntentPattern, 'i') || DEFAULT_CODING_INTENT_RE;
   const advisoryOnlyRe = compileRegex(config.advisoryOnlyPattern, 'i') || DEFAULT_ADVISORY_ONLY_RE;
@@ -495,7 +543,7 @@ export function evaluateInject({
     if (v) state.everSeen[k] = true;
   }
 
-  const { compactedCount, toolTailText } = readTranscriptInfo(transcriptPath, host);
+  const { compactedCount, toolTailText, editTailText, commits } = readTranscriptInfo(transcriptPath, host);
   const hadSeenAny = Object.values(state.everSeen).some(Boolean);
   const isCompactedReinject = compactedCount > state.compactedCount && hadSeenAny;
 
@@ -511,49 +559,41 @@ export function evaluateInject({
     return { injectedText: '', matchedProfileIds: [], isCompactedReinject: false };
   }
 
-  const cwdPosix = toPosixPath(cwd);
-  const tailPosix = toPosixPath(toolTailText);
-
-  // Path-only configurations need no additional Git calls.
   const canInject = host !== 'antigravity' || hasCodingIntent;
-  const activeRoots = new Set();
-  const needsRoots = config.profiles.some((p) => p?.detectFiles?.length || p?.fallback === true);
-  if (canInject && !targetsNonCodeConfig && needsRoots) {
-    for (const dir of new Set(allWorkspaces)) {
-      if (typeof dir !== 'string') continue;
-      const root = runGit(dir, ['rev-parse', '--show-toplevel']).trim();
-      if (root) activeRoots.add(root);
-    }
+  const needsRoots =
+    workspacePaths.length > 0 || editTailText.length > 0 ||
+    config.profiles.some((p) => p?.detectFiles?.length || p?.fallback === true || p?.requiredFiles?.length);
+  const activeRoots = scopeRe || (canInject && !targetsNonCodeConfig && needsRoots)
+    ? [...discoverGitRoots({ cwd, workspacePaths, editTailText, commits, scopeRe }).keys()]
+    : [];
+  if (scopeRe && !activeRoots.length) {
+    return { injectedText: '', matchedProfileIds: [], isCompactedReinject: false };
   }
 
-  const reinject = (profile) => isCompactedReinject && state.everSeen[profile.id];
+  const cwdPosix = toPosixPath(cwd);
+  const tailPosix = toPosixPath(needsRoots ? editTailText : toolTailText);
   const matchedProfiles = selectProfiles(
     config.profiles,
     (profile) => {
-      if (!profile.id) return false;
-      if (reinject(profile)) return true;
-      if (!canInject) return false;
+      if (!profile.id || !canInject) return false;
       const promptRe = compileRegex(profile.promptPattern, 'i');
       if (hasCodingIntent && promptRe?.test(prompt)) return true;
       if (targetsNonCodeConfig) return false;
       const repoRe = compileRegex(profile.repoPathPattern, 'i');
-      if (repoRe?.test(cwdPosix) || (host !== 'antigravity' && repoRe?.test(tailPosix))) return true;
-      return [...activeRoots].some((root) => matchesRoot(root, profile, repoRe));
+      if (!scopeRe && (repoRe?.test(cwdPosix) || (host !== 'antigravity' && repoRe?.test(tailPosix)))) return true;
+      return activeRoots.some((root) => matchesRoot(root, profile, repoRe));
     },
-    (profile) => profile.id && (reinject(profile) || (canInject && activeRoots.size > 0))
+    (profile) => profile.id && canInject && !targetsNonCodeConfig && activeRoots.length > 0
   );
 
   const missingWarnings = [];
   for (const profile of matchedProfiles) {
     if (!Array.isArray(profile.requiredFiles) || !profile.requiredFiles.length) continue;
     const repoRe = compileRegex(profile.repoPathPattern, 'i');
-    const roots = new Set(findMatchingGitRoots(cwd, toolTailText, repoRe));
-    for (const root of activeRoots) {
-      if (profile.fallback === true || matchesRoot(root, profile, repoRe)) roots.add(root);
-    }
     const warned = Array.isArray(state.warnedMissing[profile.id]) ? state.warnedMissing[profile.id] : [];
     const newMissing = [];
-    for (const root of roots) {
+    for (const root of activeRoots) {
+      if (profile.fallback !== true && !matchesRoot(root, profile, repoRe)) continue;
       for (const rel of profile.requiredFiles) {
         const full = path.join(root, rel);
         if (!fs.existsSync(full)) {
@@ -574,13 +614,17 @@ export function evaluateInject({
     }
   }
 
-  if (matchedProfiles.length === 0) {
-    return { injectedText: '', matchedProfileIds: [], isCompactedReinject: false };
-  }
-
   if (isCompactedReinject) {
+    // A previously active card is restored independently of this turn's fallback choice.
+    for (const profile of config.profiles) {
+      if (profile?.id && state.everSeen[profile.id] && !matchedProfiles.includes(profile)) matchedProfiles.push(profile);
+    }
     state.injected = {};
     state.warnedMissing = {};
+  }
+
+  if (matchedProfiles.length === 0) {
+    return { injectedText: '', matchedProfileIds: [], isCompactedReinject: false };
   }
 
   const sections = [...missingWarnings];
@@ -675,34 +719,12 @@ export function matchRepoProfiles(root, profiles) {
   return selectProfiles(profiles, (profile) => matchesRoot(root, profile));
 }
 
-function discoverChangedRepos({ host, cwd, toolTailText, editTailText, config }) {
-  const rawDirs = new Set();
+function discoverChangedRepos({ cwd, workspacePaths, editTailText, commits, config }) {
   const recentWindowSec = Number(config.recentCommitWindowSec) || 900;
-
-  // Antigravity & Claude narrow stop scanning to repos touched in edit/commit calls when available
-  const sourceText = host === 'codex' ? toolTailText : editTailText || toolTailText;
-  if (host === 'codex' && cwd) rawDirs.add(cwd);
-
-  const matches = extractAbsolutePaths(sourceText);
-  for (const p of matches.slice(-40)) {
-    try {
-      rawDirs.add(fs.existsSync(p) && fs.statSync(p).isDirectory() ? p : path.dirname(p));
-    } catch {
-      rawDirs.add(path.dirname(p));
-    }
-  }
-
-  // Fallback to cwd if no path extracted from transcript
-  if (rawDirs.size === 0 && cwd) rawDirs.add(cwd);
-
-  const sawGitCommit = /\bgit\b[^\n]*\bcommit\b/.test(toolTailText || '');
-  const repos = new Map();
-
-  for (const dir of rawDirs) {
-    if (!dir || !fs.existsSync(dir)) continue;
-    const top = gitRoot(dir);
-    if (!top || repos.has(top)) continue;
-
+  const scopeRe = compileRegex(config.workspaceScopePattern, 'i');
+  const roots = discoverGitRoots({ cwd, workspacePaths, editTailText, commits, scopeRe });
+  const repos = [];
+  for (const [top, sawGitCommit] of roots) {
     const matchedProfiles = matchRepoProfiles(top, config.profiles);
     if (matchedProfiles.length === 0) continue;
 
@@ -710,10 +732,10 @@ function discoverChangedRepos({ host, cwd, toolTailText, editTailText, config })
     const scanHeadCommit = !status.trim() && sawGitCommit && hasRecentCommit(top, recentWindowSec);
     if (!status.trim() && !scanHeadCommit) continue;
 
-    repos.set(top, { root: top, profiles: matchedProfiles, status, scanHeadCommit });
+    repos.push({ root: top, profiles: matchedProfiles, status, scanHeadCommit });
   }
 
-  return [...repos.values()];
+  return repos;
 }
 
 function checkRepoWithProfiles(repo, globalStopChecks) {
@@ -832,6 +854,7 @@ export function evaluateStop({
   host = 'codex',
   sessionId = 'default',
   cwd = '',
+  workspacePaths = [],
   transcriptPath = '',
   stateDir,
   config,
@@ -849,8 +872,8 @@ export function evaluateStop({
   }
 
   const resolvedStateDir = resolveStateDir({ stateDir, config });
-  const { toolTailText, editTailText } = readTranscriptInfo(transcriptPath, host);
-  const repos = discoverChangedRepos({ host, cwd, toolTailText, editTailText, config });
+  const { editTailText, commits } = readTranscriptInfo(transcriptPath, host);
+  const repos = discoverChangedRepos({ cwd, workspacePaths, editTailText, commits, config });
   if (repos.length === 0) {
     return { shouldBlock: false, reason: '' };
   }

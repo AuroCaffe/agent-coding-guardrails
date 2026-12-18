@@ -116,7 +116,7 @@ function createFixtureEnv() {
     feRepo,
     phpRepo,
     feRuleFile,
-    env: { HOME: homeDir, AGENT_GUARDRAILS_CONFIG: configPath },
+    env: { HOME: homeDir, USERPROFILE: homeDir, AGENT_GUARDRAILS_CONFIG: configPath },
     cleanup: () => fs.rmSync(root, { recursive: true, force: true }),
   };
 }
@@ -187,13 +187,13 @@ test('profiles.d loads user profiles in order, keeps inline IDs and resolves car
   fs.writeFileSync(path.join(dir, '10-extra.json'), JSON.stringify(profile));
   fs.writeFileSync(path.join(dir, '15-invalid.json'), '{');
   fs.writeFileSync(path.join(dir, '.disabled.json'), JSON.stringify({ ...profile, id: 'hidden' }));
-  const loaded = loadConfig(fx.configPath);
+  const loaded = loadConfig(fx.configPath, undefined, fx.homeDir);
   assert.deepEqual(loaded.profiles.map((p) => p.id), ['frontend', 'backend-php', 'extra', 'last']);
   const context = runAdapter(CODEX_INJECT, { cwd: fx.feRepo, session_id: 'extra' }, fx.env);
   assert.match(context, /FE Guardrails Card/);
   assert.match(context, /PHP Guardrails Card/);
   const doctor = execFileSync(NODE, [INSTALLER, '--doctor', '--home', fx.homeDir], {
-    encoding: 'utf8', env: { ...process.env, ...fx.env },
+    encoding: 'utf8', env: { ...process.env, AGENT_GUARDRAILS_CONFIG: '' },
   });
   assert.match(doctor, /Profile \[extra\].*php\.md -> OK/);
   assert.match(doctor, /15-invalid\.json/);
@@ -225,6 +225,208 @@ test('Invalid markers and malformed extra rules cannot disable valid checks', (t
   execFileSync('git', ['add', 'bad.ts'], { cwd: fx.feRepo });
   const result = runAdapter(CLAUDE_ADAPTER, { ...input, hook_event_name: 'Stop' }, fx.env);
   assert.match(JSON.parse(result).reason, /bad\.ts:1/);
+});
+
+test('A custom config opts into a profiles directory and resolves cards from the config directory', (t) => {
+  const fx = createFixtureEnv();
+  t.after(fx.cleanup);
+  const config = path.join(fx.feRepo, 'guardrails.config.local.json');
+  const dir = path.join(fx.feRepo, 'profiles.d');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'team.json'), JSON.stringify({
+    id: 'team', cardPath: '.agents/rules/coding.md', detectFiles: ['README.md'],
+  }));
+  const env = { ...fx.env, AGENT_GUARDRAILS_CONFIG: config };
+  fs.writeFileSync(config, JSON.stringify({ profiles: [] }));
+  const input = { cwd: fx.feRepo, prompt: 'fix bug' };
+  assert.equal(runAdapter(CODEX_INJECT, input, env), '');
+  assert.deepEqual(loadConfig(config).profiles, []);
+
+  const shared = path.join(fx.feRepo, 'shared-profiles');
+  fs.renameSync(dir, shared);
+  for (const profilesDir of ['shared-profiles', shared]) {
+    fs.writeFileSync(config, JSON.stringify({ profiles: [], profilesDir }));
+    assert.match(runAdapter(CODEX_INJECT, { ...input, session_id: profilesDir }, env), /Detailed Frontend Rules/);
+  }
+});
+
+test('Invalid drop-in regexes do not claim IDs, broaden checks or suppress fallback', (t) => {
+  const fx = createFixtureEnv();
+  t.after(fx.cleanup);
+  const dir = path.join(path.dirname(fx.configPath), 'profiles.d');
+  fs.mkdirSync(dir);
+  const [frontend, fallback] = loadConfig(fx.configPath).profiles;
+  fallback.fallback = true;
+  fallback.stopChecks = { forbiddenStagedPatterns: [{ pattern: 'README', message: 'Fallback hit' }] };
+  fs.writeFileSync(fx.configPath, JSON.stringify({ profiles: [fallback] }));
+  const invalid = [
+    { repoPathPattern: '[' },
+    { promptPattern: '[' },
+    { rulePathPatterns: ['['] },
+    { stopChecks: { forbiddenStagedPatterns: [{ pattern: '[' }] } },
+    { stopChecks: { forbiddenFilePatterns: [{ pattern: '[' }] } },
+    ...['filePattern', 'repoFilterPattern', 'pattern'].map((key) => ({
+      stopChecks: { addedLineRules: [{ pattern: 'as any', [key]: '[' }] },
+    })),
+  ].map((item, i) => ({ ...frontend, id: i ? 'bad-' + i : frontend.id, detectFiles: ['README.md'], ...item }));
+  fs.writeFileSync(path.join(dir, '10-invalid.json'), JSON.stringify({ profiles: invalid }));
+  fs.writeFileSync(path.join(dir, '20-valid.json'), JSON.stringify(frontend));
+  const doctor = execFileSync(NODE, [INSTALLER, '--doctor'], { encoding: 'utf8', env: { ...process.env, ...fx.env } });
+  const fields = ['repoPathPattern', 'promptPattern', 'rulePathPatterns', 'forbiddenStagedPatterns', 'forbiddenFilePatterns'];
+  for (const key of [...fields, 'filePattern', 'repoFilterPattern', 'pattern']) {
+    assert.match(doctor, new RegExp('10-invalid\\.json.*\\b' + key + '\\b'));
+  }
+  assert.deepEqual(loadConfig(fx.configPath, undefined, fx.homeDir).profiles, [fallback, frontend]);
+  fs.appendFileSync(path.join(fx.phpRepo, 'README.md'), 'Avoid as any\n');
+  execFileSync('git', ['add', 'README.md'], { cwd: fx.phpRepo });
+  const stop = JSON.parse(runAdapter(CODEX_STOP, { cwd: fx.phpRepo }, fx.env));
+  assert.match(stop.reason, /Fallback hit/);
+  assert.doesNotMatch(stop.reason, /README\.md:2/);
+});
+
+test('Stop applies fallback to another repo only when an edit targets that repo', (t) => {
+  const fx = createFixtureEnv();
+  t.after(fx.cleanup);
+  const [frontend] = loadConfig(fx.configPath).profiles;
+  const globalStopChecks = { forbiddenStagedPatterns: [{ pattern: 'README', message: 'Staged README' }] };
+  fs.writeFileSync(fx.configPath, JSON.stringify({ profiles: [frontend, { id: 'general', fallback: true }], globalStopChecks }));
+  const file = path.join(fx.phpRepo, 'README.md');
+  fs.appendFileSync(file, 'change\n');
+  execFileSync('git', ['add', 'README.md'], { cwd: fx.phpRepo });
+  const transcript = path.join(fx.root, 'codex.jsonl');
+  const input = { cwd: fx.feRepo, transcript_path: transcript };
+  const read = { type: 'function_call', name: 'exec_command', arguments: JSON.stringify({ cmd: 'cat ' + file }) };
+  fs.writeFileSync(transcript, JSON.stringify({ payload: read }) + '\n');
+  assert.equal(runAdapter(CODEX_STOP, input, fx.env), '');
+  const local = path.join(fx.feRepo, 'README.md');
+  const patch = { type: 'custom_tool_call', name: 'apply_patch', input: '*** Update File: ' + local + '\n@@\n+See ' + file };
+  fs.appendFileSync(transcript, JSON.stringify({ payload: patch }) + '\n');
+  assert.equal(runAdapter(CODEX_STOP, input, fx.env), '');
+  const edit = { type: 'custom_tool_call', name: 'apply_patch', input: '*** Update File: ' + file };
+  fs.appendFileSync(transcript, JSON.stringify({ payload: edit }) + '\n');
+  assert.match(runAdapter(CODEX_STOP, input, fx.env), /Staged README/);
+
+  const content = [
+    { type: 'tool_use', name: 'Read', input: { file_path: file } },
+    { type: 'tool_use', name: 'Edit', input: { file_path: local, new_string: 'See ' + file } },
+  ];
+  const claudeStop = { ...input, hook_event_name: 'Stop' };
+  fs.writeFileSync(transcript, JSON.stringify({ message: { content } }));
+  assert.equal(runAdapter(CLAUDE_ADAPTER, claudeStop, fx.env), '');
+  content[1].input.file_path = file;
+  fs.writeFileSync(transcript, JSON.stringify({ message: { content } }));
+  assert.match(runAdapter(CLAUDE_ADAPTER, claudeStop, fx.env), /Staged README/);
+
+  const checksExternal = (session_id, args) => {
+    const payload = { type: 'function_call', name: 'exec_command', arguments: JSON.stringify(args) };
+    fs.writeFileSync(transcript, JSON.stringify({ payload }));
+    return runAdapter(CODEX_STOP, { ...input, session_id }, fx.env).includes('legacy-php-api');
+  };
+  assert.deepEqual({
+    add: checksExternal('add', { cmd: 'git -C ' + fx.phpRepo + ' add README.md' }),
+    workdir: checksExternal('workdir', { cmd: 'git add README.md', workdir: fx.phpRepo }),
+    log: checksExternal('log', { cmd: 'git -C ' + fx.phpRepo + ' log --format="commit %H"' }),
+    read: checksExternal('read', { cmd: 'cat ' + file + ' && git commit -m change' }),
+  }, { add: true, workdir: true, log: false, read: false });
+});
+
+test('Antigravity filters each workspace before injection and Stop, including relative writes', (t) => {
+  const fx = createFixtureEnv();
+  t.after(fx.cleanup);
+  const [frontend, fallback] = loadConfig(fx.configPath).profiles;
+  delete frontend.repoPathPattern;
+  frontend.detectFiles = ['tsconfig.json'];
+  fallback.fallback = true;
+  fs.writeFileSync(path.join(fx.feRepo, 'tsconfig.json'), '{}');
+  fs.writeFileSync(fx.configPath, JSON.stringify({ profiles: [frontend, fallback], workspaceScopePattern: 'legacy-php-api' }));
+  for (const repo of [fx.feRepo, fx.phpRepo]) {
+    fs.writeFileSync(path.join(repo, 'app.ts'), 'const x = y as any;\n');
+    execFileSync('git', ['add', 'app.ts'], { cwd: repo });
+  }
+  const transcriptPath = path.join(fx.root, 'agy.jsonl');
+  const write = (file) => {
+    const tool = { name: 'write_file', args: { Path: file } };
+    fs.writeFileSync(transcriptPath, JSON.stringify({ tool_calls: [tool] }));
+  };
+  write('app.ts');
+  const input = { conversationId: 'mixed', workspacePaths: [fx.feRepo, fx.phpRepo], transcriptPath };
+  const prompt = { ...input, hookEventName: 'PreInvocation', lastUserInput: 'fix bug' };
+  const context = runAdapter(AGY_ADAPTER, prompt, fx.env);
+  assert.match(context, /PHP Guardrails Card/);
+  assert.doesNotMatch(context, /FE Guardrails Card/);
+  const stop = { ...input, hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL' };
+  assert.deepEqual(JSON.parse(runAdapter(AGY_ADAPTER, stop, fx.env)), {});
+  write(path.join(fx.feRepo, 'app.ts'));
+  const outside = { ...stop, conversationId: 'outside', workspacePaths: [fx.phpRepo] };
+  assert.deepEqual(JSON.parse(runAdapter(AGY_ADAPTER, outside, fx.env)), {});
+
+  fs.writeFileSync(fx.configPath, JSON.stringify({ profiles: [frontend, fallback] }));
+  assert.match(runAdapter(AGY_ADAPTER, outside, fx.env), /app\.ts:1/);
+  write('app.ts');
+  const active = { conversationId: 'single', workspacePaths: [fx.feRepo] };
+  assert.match(runAdapter(AGY_ADAPTER, { ...prompt, ...active }, fx.env), /FE Guardrails Card/);
+  const result = JSON.parse(runAdapter(AGY_ADAPTER, { ...stop, ...active }, fx.env));
+  assert.equal(result.decision, 'continue');
+  assert.match(result.reason, /app\.ts:1/);
+  const outsideCwd = { ...stop, ...active, conversationId: 'non-git-cwd', cwd: fx.homeDir };
+  assert.match(runAdapter(AGY_ADAPTER, outsideCwd, fx.env), /app\.ts:1/);
+
+  const otherFile = path.join(fx.phpRepo, 'only-here.ts');
+  fs.writeFileSync(otherFile, 'const ok = 1;\n');
+  for (const file of [otherFile, 'only-here.ts']) {
+    write(file);
+    const mixed = { ...stop, conversationId: file };
+    assert.deepEqual(JSON.parse(runAdapter(AGY_ADAPTER, mixed, fx.env)), {});
+  }
+});
+
+test('Both hooks resolve Git roots for absolute edits and workspace-only events', (t) => {
+  const fx = createFixtureEnv();
+  t.after(fx.cleanup);
+  const [frontend] = loadConfig(fx.configPath).profiles;
+  delete frontend.repoPathPattern;
+  frontend.detectFiles = ['tsconfig.json'];
+  fs.writeFileSync(fx.configPath, JSON.stringify({ profiles: [frontend] }));
+  fs.writeFileSync(path.join(fx.feRepo, 'tsconfig.json'), '{}');
+  const file = path.join(fx.feRepo, 'app.ts');
+  fs.writeFileSync(file, 'const x = y as any;\n');
+  execFileSync('git', ['add', 'app.ts'], { cwd: fx.feRepo });
+  const transcript = path.join(fx.root, 'codex.jsonl');
+  const payload = { type: 'custom_tool_call', name: 'apply_patch', input: '*** Update File: ' + file };
+  fs.writeFileSync(transcript, JSON.stringify({ payload }));
+  const input = { cwd: fx.homeDir, transcript_path: transcript, prompt: 'fix bug' };
+  assert.match(runAdapter(CODEX_INJECT, input, fx.env), /FE Guardrails Card/);
+  assert.match(runAdapter(CODEX_STOP, input, fx.env), /app\.ts:1/);
+
+  delete frontend.detectFiles;
+  frontend.repoPathPattern = '/my-frontend-app$';
+  fs.writeFileSync(fx.configPath, JSON.stringify({ profiles: [frontend] }));
+  const codex = { ...input, session_id: 'anchored' };
+  const agy = { conversationId: 'anchored', workspacePaths: [fx.feRepo] };
+  const prompt = { ...agy, hookEventName: 'PreInvocation', lastUserInput: 'fix bug' };
+  assert.match(runAdapter(CODEX_STOP, codex, fx.env), /app\.ts:1/);
+  assert.match(runAdapter(AGY_ADAPTER, { ...agy, hookEventName: 'Stop' }, fx.env), /app\.ts:1/);
+  assert.deepEqual({
+    codex: runAdapter(CODEX_INJECT, codex, fx.env).includes('FE Guardrails Card'),
+    antigravity: runAdapter(AGY_ADAPTER, prompt, fx.env).includes('FE Guardrails Card'),
+  }, { codex: true, antigravity: true });
+});
+
+test('Compaction restores both regular and fallback cards once in a mixed session', (t) => {
+  const fx = createFixtureEnv();
+  t.after(fx.cleanup);
+  const [frontend, fallback] = loadConfig(fx.configPath).profiles;
+  fallback.fallback = true;
+  fs.writeFileSync(fx.configPath, JSON.stringify({ profiles: [frontend, fallback] }));
+  const transcript = path.join(fx.root, 'codex.jsonl');
+  const input = { cwd: fx.phpRepo, session_id: 'mixed', transcript_path: transcript };
+  const inject = (prompt) => runAdapter(CODEX_INJECT, { ...input, prompt }, fx.env);
+  assert.match(inject('fix frontend'), /FE Guardrails Card/);
+  assert.match(inject('fix bug'), /PHP Guardrails Card/);
+  fs.writeFileSync(transcript, JSON.stringify({ type: 'compacted' }) + '\n');
+  const restored = inject('continue');
+  assert.deepEqual(restored.match(/(?:FE|PHP) Guardrails Card/g).sort(), ['FE Guardrails Card', 'PHP Guardrails Card']);
+  assert.equal(inject('continue'), '');
 });
 
 test('Codex inject: initial injection, deduplication, and compaction re-injection with rule index', () => {
@@ -566,6 +768,16 @@ test('Doctor: use the same file markers and fallback precedence as Stop, includi
   assert.match(doctor(), /^Stop profiles: general$/m);
   fs.writeFileSync(path.join(fx.feRepo, 'tsconfig.json'), '{}');
   assert.match(doctor(), /^Stop profiles: web$/m);
+
+  const config = JSON.parse(fs.readFileSync(fx.configPath, 'utf8'));
+  config.workspaceScopePattern = 'legacy-php-api';
+  fs.writeFileSync(fx.configPath, JSON.stringify(config));
+  const excluded = spawnSync(NODE, [INSTALLER, '--doctor', '--repo', fx.feRepo], {
+    encoding: 'utf8', env: { ...process.env, ...fx.env },
+  });
+  assert.equal(excluded.status, 1);
+  assert.match(excluded.stdout, /OUT OF SCOPE.*workspaceScopePattern/);
+  assert.doesNotMatch(excluded.stdout, /repoPathPattern/);
 });
 
 test('Installer: idempotent merge preserves existing hooks and cleanly uninstalls', () => {

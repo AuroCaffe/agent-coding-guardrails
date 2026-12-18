@@ -47,6 +47,7 @@ function main() {
       host: 'antigravity',
       sessionId: input.conversationId,
       cwd: typeof input.cwd === 'string' ? input.cwd : '',
+      workspacePaths: Array.isArray(input.workspacePaths) ? input.workspacePaths : [],
       transcriptPath: typeof input.transcriptPath === 'string' ? input.transcriptPath : '',
       continuationActive: input.continuationActive === true,
       terminationReason: typeof input.terminationReason === 'string' ? input.terminationReason : '',

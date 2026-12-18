@@ -105,6 +105,7 @@ node src/install.mjs --doctor --repo "/path/to/shop-ui"
 
 - `Stop profiles: frontend` means the repository matches the frontend profile. Check the hook registration for your assistant separately in the same output.
 - `NO MATCH` exits with status 1 and prints a JSON example for this Git root. The check leaves your config untouched.
+- `OUT OF SCOPE` exits with status 1 when `workspaceScopePattern` excludes this Git root. Check the workspace scope before changing profiles.
 
 If no profile matches, set the intended profile’s `repoPathPattern` in the file shown under `Config file` (default `~/.config/agent-coding-guardrails/config.json`) and rerun the check. Use the suggested exact path or `"(?:^|/)shop-ui$"` for repositories named `shop-ui`. Preserve any patterns needed for other repositories. You can also [match by file](#matching-repositories-by-file) to share a profile across differently named checkouts.
 
@@ -142,13 +143,16 @@ Key configuration fields in `config.json` (see [`guardrails.config.example.json`
 Add `"detectFiles": ["tsconfig.json"]` to the existing frontend profile in `config.json`. The injection and Stop hooks now select it whenever the Git root contains that file, even when you work in a subdirectory. A prompt match alone can inject a card but does not enable diff checks.
 
 - A profile matches if its `repoPathPattern` matches **or** any file in `detectFiles` exists. Use literal paths relative to the Git root. Absolute paths, `..` segments and directories are ignored. All matching profiles apply.
-- To cover other Git repos, add `{ "id": "general", "fallback": true, "cardPath": "cards/general.md" }` to `profiles`. Injection uses fallback cards only when no regular profile matches the request. Stop makes that choice per repository and applies `globalStopChecks` to both kinds of match.
+- To cover other Git repos, add `{ "id": "general", "fallback": true, "cardPath": "cards/general.md" }` to `profiles`. A new request uses fallback cards only when no regular profile matches. After compaction, the hook also restores previously active cards, including fallback cards, once each.
+- Stop chooses profiles per repository and applies `globalStopChecks` to both kinds of match. Reading a file in another repository alone does not trigger a Stop check there. Both hooks can discover repositories from edits and commits. Use `workspaceScopePattern` to restrict discovery to matching Git roots.
 
 ### Splitting profiles into files
 
-To keep the general profile separate, put the object above in `profiles.d/90-general.json` beside the active `config.json`. Keep a `profiles` array in the main file, even if empty. Each file can contain one profile or an object with a `profiles` array. Relative card paths still start at the main config directory.
+The default user config loads `~/.config/agent-coding-guardrails/profiles.d/*.json` automatically. For example, save the general profile above as `90-general.json` in that directory.
 
-The loader reads inline profiles first, then non-hidden `*.json` files in filename order. It skips duplicate IDs and unreadable entries in the extra files. Run `node src/install.mjs --doctor` to see the loaded cards and warnings.
+**Using a custom config?** To keep loading files beside it, set `"profilesDir": "profiles.d"` in the main config. Only choose a directory you trust. You can also supply an absolute path. Relative directory and card paths resolve from the main config directory.
+
+Keep a `profiles` array in the main file, even if empty. Each extra file can contain one profile or an object with a `profiles` array. Inline profiles take precedence, followed by non-hidden JSON files in filename order. The loader skips duplicate IDs, unreadable entries and extra profiles with invalid regexes. Run `node src/install.mjs --doctor` to see the affected files and fields.
 
 ### Adding Your Own Rules
 
