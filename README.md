@@ -93,7 +93,7 @@ node src/install.mjs --doctor
 npm test
 ```
 
-To enable diff checks in your own repo, set the profile’s `repoPathPattern` in `~/.config/agent-coding-guardrails/config.json` to match its Git root. For example, use `"(?:^|/)shop-ui$"` for a directory named `shop-ui`.
+To enable diff checks in your own repo, set the profile’s `repoPathPattern` to match its Git root (for example, `"(?:^|/)shop-ui$"`), or [match by file](#matching-repositories-by-file) so the same profile works across differently named checkouts.
 
 ### Option 2: Let Your AI Agent Install & Customize It
 
@@ -123,6 +123,19 @@ Key configuration fields in `config.json` (see [`guardrails.config.example.json`
     - `forbiddenStagedPatterns`: Files that must never be staged/committed.
     - `addedLineRules`: Regex rules checked on newly added lines (`filePattern`, `skipTests`, `includeComments`, `stripStrings`, `repoFilterPattern`, `pattern`, `message` — frontend preset includes `as any`, `as unknown as`, `debugger`, and `@ts-nocheck`).
     - `runPhpLint`: Optional `php -l` syntax check for touched `.php` files when `php` CLI is available.
+
+### Matching repositories by file
+
+Add `"detectFiles": ["tsconfig.json"]` to the existing frontend profile in `config.json`. The injection and Stop hooks now select it whenever the Git root contains that file, even when you work in a subdirectory. A prompt match alone can inject a card but does not enable diff checks.
+
+- A profile matches if its `repoPathPattern` matches **or** any file in `detectFiles` exists. Use literal paths relative to the Git root. Absolute paths, `..` segments and directories are ignored. All matching profiles apply.
+- To cover other Git repos, add `{ "id": "general", "fallback": true, "cardPath": "cards/general.md" }` to `profiles`. Injection uses fallback cards only when no regular profile matches the request. Stop makes that choice per repository and applies `globalStopChecks` to both kinds of match.
+
+### Splitting profiles into files
+
+To keep the general profile separate, put the object above in `profiles.d/90-general.json` beside the active `config.json`. Keep a `profiles` array in the main file, even if empty. Each file can contain one profile or an object with a `profiles` array. Relative card paths still start at the main config directory.
+
+The loader reads inline profiles first, then non-hidden `*.json` files in filename order. It skips duplicate IDs and unreadable entries in the extra files. Run `node src/install.mjs --doctor` to see the loaded cards and warnings.
 
 ### Adding Your Own Rules
 
