@@ -20,7 +20,11 @@ cd agent-coding-guardrails
 node examples/demo.mjs
 ```
 
-The demo simulates Codex events and runs the actual checks in a temporary Git repository. Watch the rule return after compaction, then see `BLOCK` at `src/user.ts:3` turn into `PASS` when the script removes the cast. It cleans up afterwards and leaves your settings untouched.
+The demo simulates Codex events and runs the actual checks in a temporary Git repository. Watch the rule return after compaction, then see `BLOCK` at `src/user.ts:3` turn into `PASS` when the script removes the cast.
+
+Next, the script stages a dummy `.env` containing only `DEMO=true` alongside the code. The hook flags it. **The demo script** unstages just `.env` and verifies that the file is still on disk and the code is still staged. In your project, you or the assistant act on the warning. The demo cleans up its temporary directory and leaves your settings untouched.
+
+![Simulated Codex events showing a staged .env warning and the demo unstaging only that file before rechecking](docs/images/guardrails-env-en.gif)
 
 ---
 
@@ -93,7 +97,16 @@ node src/install.mjs --doctor
 npm test
 ```
 
-To enable diff checks in your own repo, set the profile’s `repoPathPattern` to match its Git root (for example, `"(?:^|/)shop-ui$"`), or [match by file](#matching-repositories-by-file) so the same profile works across differently named checkouts.
+**Check your repository after installation.** Diff checks, including staged `.env` checks, only run when a profile matches your repository. Run this command in the guardrails checkout, replacing the example path with your project directory or a subdirectory.
+
+```bash
+node src/install.mjs --doctor --repo "/path/to/shop-ui"
+```
+
+- `Stop profiles: frontend` means the repository matches the frontend profile. Check the hook registration for your assistant separately in the same output.
+- `NO MATCH` exits with status 1 and prints a JSON example for this Git root. The check leaves your config untouched.
+
+If no profile matches, set the intended profile’s `repoPathPattern` in the file shown under `Config file` (default `~/.config/agent-coding-guardrails/config.json`) and rerun the check. Use the suggested exact path or `"(?:^|/)shop-ui$"` for repositories named `shop-ui`. Preserve any patterns needed for other repositories. You can also [match by file](#matching-repositories-by-file) to share a profile across differently named checkouts.
 
 ### Option 2: Let Your AI Agent Install & Customize It
 

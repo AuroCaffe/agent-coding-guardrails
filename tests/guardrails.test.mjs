@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -508,6 +508,64 @@ test('Stop checks: catches `as any` & recent commit HEAD, skips tests/comments/s
   } finally {
     fx.cleanup();
   }
+});
+
+test('Doctor: check the actual Git root and suggest a literal pattern without changing config', () => {
+  const fx = createFixtureEnv();
+  try {
+    const check = (dir) => spawnSync(NODE, [INSTALLER, '--doctor', '--repo', dir], {
+      encoding: 'utf8',
+      env: { ...process.env, ...fx.env, GIT_DIR: path.join(fx.phpRepo, '.git'), GIT_WORK_TREE: fx.phpRepo },
+    });
+    const matched = check(path.dirname(fx.feRuleFile));
+    assert.equal(matched.status, 0);
+    assert.match(matched.stdout, /Stop profiles: frontend/);
+    assert.equal(check(fx.homeDir).status, 1);
+
+    const repo = path.join(fx.root, 'shop.ui (v2)+');
+    fs.mkdirSync(repo);
+    execFileSync('git', ['init', '-q'], { cwd: repo });
+    const original = fs.readFileSync(fx.configPath, 'utf8');
+    const miss = check(repo);
+    assert.equal(miss.status, 1);
+    assert.match(miss.stdout, /NO MATCH/);
+    assert.equal(fs.readFileSync(fx.configPath, 'utf8'), original);
+
+    const suggestion = JSON.parse(miss.stdout.split('\n').find((line) => line.startsWith('{"repoPathPattern"')));
+    const cfg = JSON.parse(original);
+    cfg.profiles[0].repoPathPattern = suggestion.repoPathPattern;
+    fs.writeFileSync(fx.configPath, JSON.stringify(cfg));
+    assert.match(check(repo).stdout, /Stop profiles: frontend/);
+    const other = toPosixPath(fs.realpathSync(repo)).replace('shop.ui', 'shopXui');
+    assert.equal(new RegExp(suggestion.repoPathPattern, 'i').test(other), false);
+    const equals = execFileSync(NODE, [INSTALLER, '--doctor', `--repo=${repo}`], {
+      encoding: 'utf8',
+      env: { ...process.env, ...fx.env },
+    });
+    assert.match(equals, /Stop profiles: frontend/);
+    const withTarget = spawnSync(NODE, [INSTALLER, '--target', 'codex', `--repo=${repo}`, '--home', fx.homeDir]);
+    assert.equal(withTarget.status, 1);
+    assert.ok(!fs.existsSync(path.join(fx.homeDir, '.codex', 'hooks.json')));
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('Doctor: use the same file markers and fallback precedence as Stop, including profiles.d', (t) => {
+  const fx = createFixtureEnv();
+  t.after(fx.cleanup);
+  const dir = path.join(path.dirname(fx.configPath), 'profiles.d');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(fx.configPath, JSON.stringify({ profiles: [{ id: 'general', fallback: true, cardPath: 'cards/php.md' }] }));
+  fs.writeFileSync(path.join(dir, 'web.json'), JSON.stringify({
+    id: 'web', detectFiles: ['tsconfig.json'], cardPath: 'cards/fe.md',
+  }));
+  const doctor = () => execFileSync(NODE, [INSTALLER, '--doctor', '--repo', path.dirname(fx.feRuleFile)], {
+    encoding: 'utf8', env: { ...process.env, ...fx.env },
+  });
+  assert.match(doctor(), /^Stop profiles: general$/m);
+  fs.writeFileSync(path.join(fx.feRepo, 'tsconfig.json'), '{}');
+  assert.match(doctor(), /^Stop profiles: web$/m);
 });
 
 test('Installer: idempotent merge preserves existing hooks and cleanly uninstalls', () => {

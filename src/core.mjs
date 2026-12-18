@@ -661,6 +661,20 @@ function hasRecentCommit(repoRoot, windowSec) {
   return Math.floor(Date.now() / 1000) - ts <= windowSec;
 }
 
+// A Git hook can pass the caller's worktree and index to a standalone CLI.
+export function clearGitLocalEnv() {
+  const localVars = execFileSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8' });
+  for (const key of localVars.trim().split('\n')) delete process.env[key];
+}
+
+export function gitRoot(dir) {
+  return runGit(dir, ['rev-parse', '--show-toplevel']).trim();
+}
+
+export function matchRepoProfiles(root, profiles) {
+  return selectProfiles(profiles, (profile) => matchesRoot(root, profile));
+}
+
 function discoverChangedRepos({ host, cwd, toolTailText, editTailText, config }) {
   const rawDirs = new Set();
   const recentWindowSec = Number(config.recentCommitWindowSec) || 900;
@@ -686,10 +700,10 @@ function discoverChangedRepos({ host, cwd, toolTailText, editTailText, config })
 
   for (const dir of rawDirs) {
     if (!dir || !fs.existsSync(dir)) continue;
-    const top = runGit(dir, ['rev-parse', '--show-toplevel']).trim();
+    const top = gitRoot(dir);
     if (!top || repos.has(top)) continue;
 
-    const matchedProfiles = selectProfiles(config.profiles, (profile) => matchesRoot(top, profile));
+    const matchedProfiles = matchRepoProfiles(top, config.profiles);
     if (matchedProfiles.length === 0) continue;
 
     const status = runGit(top, ['status', '--porcelain=v1']);

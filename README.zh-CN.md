@@ -22,7 +22,11 @@ node examples/demo.mjs
 
 也可以从 [GitHub](https://github.com/AuroCaffe/agent-coding-guardrails) 克隆。已有仓库的读者在项目根目录执行最后一行即可。
 
-脚本在临时 Git 仓库中模拟 Codex 事件，调用项目的实际检查逻辑。你会看到压缩后补回的规则，以及 `src/user.ts:3` 触发的 `BLOCK`。脚本去掉断言后再次检查，结果变为 `PASS`。演示结束后自动清理临时目录，保留你原有的配置。
+脚本在临时 Git 仓库中模拟 Codex 事件，调用项目的实际检查逻辑。你会看到压缩后补回的规则，以及 `src/user.ts:3` 触发的 `BLOCK`。脚本去掉断言后再次检查，结果变为 `PASS`。
+
+接着，脚本把一个只含 `DEMO=true` 的 `.env` 和代码一起暂存。Hook 提醒助手后，**演示脚本**取消暂存 `.env`，验证文件仍在本地、代码仍在暂存区。实际使用时由助手或你处理提醒。演示结束后自动清理临时目录，保留你原有的配置。
+
+![模拟 Codex 会话，发现误暂存的 .env，演示脚本仅取消该文件的暂存并复查](docs/images/guardrails-env-zh.gif)
 
 ---
 
@@ -98,7 +102,16 @@ node src/install.mjs --doctor
 npm test
 ```
 
-要启用 diff 检查，可以用 `repoPathPattern` 匹配 Git 仓库根路径（例如 `"(?:^|/)shop-ui$"`），也可以[按文件识别仓库](#按文件识别仓库)，让不同目录名的项目复用同一套规则。
+**确认你的仓库能触发检查。** 安装 Hook 后，如果没有任何规则配置匹配仓库，包括误暂存 `.env` 在内的改动检查都不会运行。在本工具目录下执行以下命令，将示例路径换成你的项目目录或其子目录。
+
+```bash
+node src/install.mjs --doctor --repo "/path/to/shop-ui"
+```
+
+- `Stop profiles: frontend` 表示该仓库匹配前端配置。另看上方所用助手的 Hook 注册状态。
+- `NO MATCH` 表示未匹配，命令退出码为 1。命令只打印适配当前 Git 根目录的 JSON 示例，不会修改配置。
+
+未匹配时，在输出的 `Config file`（默认 `~/.config/agent-coding-guardrails/config.json`）里为对应的 Profile 设置 `repoPathPattern`，然后重新检查。可用命令给出的精确路径，或用 `"(?:^|/)shop-ui$"` 匹配名为 `shop-ui` 的仓库。保留其他仓库需要的匹配范围。也可以[按文件识别仓库](#按文件识别仓库)，让不同目录名的项目复用同一套规则。
 
 ### 方式二：直接让你的 AI 自动安装并按你的仓库定制
 

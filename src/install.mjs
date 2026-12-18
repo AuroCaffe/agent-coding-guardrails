@@ -4,7 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { loadConfig, resolveConfigRelativePath, resolveStateDir, toPosixPath } from './core.mjs';
+import {
+  clearGitLocalEnv, gitRoot, loadConfig, matchRepoProfiles, resolveConfigRelativePath, resolveStateDir, toPosixPath,
+} from './core.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -44,6 +46,13 @@ function parseArgs(argv) {
       args.uninstall = true;
     } else if (a === '--doctor') {
       args.doctor = true;
+    } else if (a === '--repo' || a.startsWith('--repo=')) {
+      const repo = a === '--repo' ? argv[++i] : a.slice('--repo='.length);
+      if (!repo || repo.startsWith('--')) {
+        console.error('Expected a Git directory after --repo.');
+        process.exit(1);
+      }
+      args.repo = repo;
     } else if (a === '--help' || a === '-h') {
       args.help = true;
     }
@@ -56,12 +65,13 @@ function printHelp() {
 
 Usage:
   node src/install.mjs --target <codex|antigravity|claude|all> [--uninstall]
-  node src/install.mjs --doctor
+  node src/install.mjs --doctor [--repo <path>]
 
 Options:
   --target <name>       Host to configure: codex, antigravity, claude, or all
   --uninstall           Remove hooks registered by agent-coding-guardrails (keeps your config/cards)
   --doctor              Check config, guardrail cards, state dir, and host hook registration
+  --repo <path>         With --doctor, check which Stop profiles match this Git repository
   --node <path>         Override Node binary path (defaults to current process.execPath)
   --home <path>         Override home directory (useful for isolated testing)
   --platform <os>       Override shell quoting style: win32, darwin, or linux
@@ -248,7 +258,7 @@ function installClaude(homeDir, nodeBin, platform, uninstall) {
   console.log(`[claude] Registered UserPromptSubmit + Stop hooks in ${settingsFile}`);
 }
 
-function runDoctor(homeDir) {
+function runDoctor(homeDir, repo) {
   const defaultConfigFile = path.join(homeDir, '.config', 'agent-coding-guardrails', 'config.json');
   const configFile = process.env.AGENT_GUARDRAILS_CONFIG
     ? resolveConfigRelativePath(process.env.AGENT_GUARDRAILS_CONFIG, undefined, homeDir)
@@ -256,6 +266,7 @@ function runDoctor(homeDir) {
   console.log(`Node binary: ${process.execPath} (${process.version})`);
   console.log(`Config file: ${configFile} -> ${fs.existsSync(configFile) ? 'OK' : 'MISSING'}`);
 
+  let profiles;
   if (fs.existsSync(configFile)) {
     try {
       const cfg = loadConfig(configFile, (message) => console.log(`  Warning: ${message}`));
@@ -265,6 +276,7 @@ function runDoctor(homeDir) {
         const card = resolveConfigRelativePath(p.cardPath, configFile, homeDir);
         console.log(`  Profile [${p.id}] card: ${card} -> ${card && fs.existsSync(card) ? 'OK' : 'MISSING'}`);
       }
+      profiles = cfg.profiles;
     } catch (err) {
       console.log(`  Config JSON error: ${err.message}`);
     }
@@ -280,6 +292,32 @@ function runDoctor(homeDir) {
   const claudeFile = path.join(homeDir, '.claude', 'settings.json');
   const claudeRegistered = fs.existsSync(claudeFile) && fs.readFileSync(claudeFile, 'utf8').includes('claude-code.mjs');
   console.log(`Claude Code hooks: ${claudeRegistered ? 'INSTALLED' : 'NOT INSTALLED'}`);
+
+  if (repo) {
+    if (!profiles) {
+      console.error('Cannot check Stop profiles without a valid config.');
+      process.exitCode = 1;
+      return;
+    }
+    clearGitLocalEnv();
+    const root = gitRoot(repo);
+    if (!root) {
+      console.error(`Cannot resolve a Git root for ${repo}.`);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(`Git root: ${root}`);
+    const matches = matchRepoProfiles(root, profiles);
+    if (matches.length) {
+      console.log(`Stop profiles: ${matches.map((p) => p.id).join(', ')}`);
+    } else {
+      console.log('Stop profiles: NO MATCH. Diff checks, including staged .env checks, will not run here.');
+      console.log('Use detectFiles or set repoPathPattern in the intended profile. Example for this Git root:');
+      const literal = toPosixPath(root).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      console.log(JSON.stringify({ repoPathPattern: `^${literal}$` }));
+      process.exitCode = 1;
+    }
+  }
 }
 
 function main() {
@@ -290,7 +328,13 @@ function main() {
   }
 
   if (args.doctor) {
-    runDoctor(args.home);
+    runDoctor(args.home, args.repo);
+    return;
+  }
+
+  if (args.repo) {
+    console.error('Use --repo with --doctor to check a repository without installing hooks.');
+    process.exitCode = 1;
     return;
   }
 
@@ -312,6 +356,10 @@ function main() {
     if (t === 'codex') installCodex(args.home, args.nodeBin, args.platform, args.uninstall);
     if (t === 'antigravity') installAntigravity(args.home, args.nodeBin, args.platform, args.uninstall);
     if (t === 'claude') installClaude(args.home, args.nodeBin, args.platform, args.uninstall);
+  }
+  if (!args.uninstall) {
+    console.log('Diff checks require a matching Stop profile. Verify your project with:');
+    console.log('  node src/install.mjs --doctor --repo /path/to/your/project');
   }
 }
 
