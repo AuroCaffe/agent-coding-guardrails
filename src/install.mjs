@@ -5,7 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
-  clearGitLocalEnv, gitRoot, loadConfig, matchRepoProfiles, resolveConfigRelativePath, resolveStateDir, toPosixPath,
+  clearGitLocalEnv, compileRegex, gitRoot, loadConfig, matchesWorkspaceScope, matchRepoProfiles,
+  resolveConfigRelativePath, resolveStateDir, toPosixPath,
 } from './core.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -267,9 +268,10 @@ function runDoctor(homeDir, repo) {
   console.log(`Config file: ${configFile} -> ${fs.existsSync(configFile) ? 'OK' : 'MISSING'}`);
 
   let profiles;
+  let scopeRe;
   if (fs.existsSync(configFile)) {
     try {
-      const cfg = loadConfig(configFile, (message) => console.log(`  Warning: ${message}`));
+      const cfg = loadConfig(configFile, (message) => console.log(`  Warning: ${message}`), homeDir);
       if (!cfg) throw new Error('Expected a readable config with a profiles array');
       console.log(`State dir: ${resolveStateDir({ config: cfg })}`);
       for (const p of cfg.profiles || []) {
@@ -277,6 +279,7 @@ function runDoctor(homeDir, repo) {
         console.log(`  Profile [${p.id}] card: ${card} -> ${card && fs.existsSync(card) ? 'OK' : 'MISSING'}`);
       }
       profiles = cfg.profiles;
+      scopeRe = compileRegex(cfg.workspaceScopePattern);
     } catch (err) {
       console.log(`  Config JSON error: ${err.message}`);
     }
@@ -307,6 +310,11 @@ function runDoctor(homeDir, repo) {
       return;
     }
     console.log(`Git root: ${root}`);
+    if (!matchesWorkspaceScope(root, scopeRe)) {
+      console.log('Stop profiles: OUT OF SCOPE. This Git root is excluded by workspaceScopePattern.');
+      process.exitCode = 1;
+      return;
+    }
     const matches = matchRepoProfiles(root, profiles);
     if (matches.length) {
       console.log(`Stop profiles: ${matches.map((p) => p.id).join(', ')}`);

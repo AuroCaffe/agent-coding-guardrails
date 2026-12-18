@@ -110,6 +110,7 @@ node src/install.mjs --doctor --repo "/path/to/shop-ui"
 
 - `Stop profiles: frontend` 表示该仓库匹配前端配置。另看上方所用助手的 Hook 注册状态。
 - `NO MATCH` 表示未匹配，命令退出码为 1。命令只打印适配当前 Git 根目录的 JSON 示例，不会修改配置。
+- `OUT OF SCOPE` 表示 `workspaceScopePattern` 排除了该 Git 根目录，命令退出码为 1。请先确认工作区范围。
 
 未匹配时，在输出的 `Config file`（默认 `~/.config/agent-coding-guardrails/config.json`）里为对应的 Profile 设置 `repoPathPattern`，然后重新检查。可用命令给出的精确路径，或用 `"(?:^|/)shop-ui$"` 匹配名为 `shop-ui` 的仓库。保留其他仓库需要的匹配范围。也可以[按文件识别仓库](#按文件识别仓库)，让不同目录名的项目复用同一套规则。
 
@@ -136,13 +137,16 @@ node src/install.mjs --doctor --repo "/path/to/shop-ui"
 在 `config.json` 现有的前端 Profile 中加入 `"detectFiles": ["tsconfig.json"]`。只要 Git 仓库根目录有这个文件，规则注入和 Stop 检查都会选用这套规则，在子目录工作也有效。仅靠提示词匹配可以注入规则卡，但不会开启 diff 检查。
 
 - `repoPathPattern` 命中或 `detectFiles` 中任一文件存在即可匹配。填写相对 Git 根目录的具体文件路径。绝对路径、含 `..` 路径段的条目和目录会被忽略。多套规则可以同时生效。
-- 如需覆盖其他 Git 仓库，可以在 `profiles` 中加入 `{ "id": "general", "fallback": true, "cardPath": "cards/general.md" }`。本次请求没有匹配常规规则时才注入兜底卡。Stop 按仓库分别判断是否使用兜底规则，两种匹配都会执行 `globalStopChecks`。
+- 如需覆盖其他 Git 仓库，可以在 `profiles` 中加入 `{ "id": "general", "fallback": true, "cardPath": "cards/general.md" }`。本次请求没有匹配常规规则时才选用兜底卡。上下文压缩后，Hook 还会恢复此前生效的常规卡和兜底卡，每张只注入一次。
+- Stop 按仓库分别判断是否使用兜底规则，两种匹配都会执行 `globalStopChecks`。仅查看其他仓库的文件不会触发对该仓库的 Stop 检查。两个 Hook 都能从编辑和提交记录中识别仓库，配置 `workspaceScopePattern` 可将范围限定在匹配的 Git 根目录内。
 
 ### 拆分规则配置
 
-也可以在当前 `config.json` 旁创建 `profiles.d/90-general.json`，把上面的兜底配置单独放进去。主文件需保留 `profiles` 数组，可以为空。每个文件可写一个 Profile，或写一个包含 `profiles` 数组的对象。规则卡的相对路径仍从主配置目录算起。
+默认用户配置会自动读取 `~/.config/agent-coding-guardrails/profiles.d/*.json`。例如，可以把上面的兜底配置保存为该目录中的 `90-general.json`。
 
-程序先读取主配置，再按文件名顺序读取非隐藏的 `*.json` 文件。附加文件中重复的 ID 和无法读取的条目会被跳过。运行 `node src/install.mjs --doctor` 可查看已加载的规则卡和警告。
+**使用自定义配置时**，如需继续读取同级附加目录，请在主配置里显式设置 `"profilesDir": "profiles.d"`。只指定你信任的目录，也可以使用绝对路径。附加目录和规则卡的相对路径都从主配置所在目录算起。
+
+主文件需保留 `profiles` 数组，可以为空。每个附加文件可写一个 Profile，或写一个包含 `profiles` 数组的对象。主配置优先，随后按文件名顺序读取非隐藏的 JSON 文件。程序会跳过重复 ID、不可读条目和含无效正则的附加 Profile。运行 `node src/install.mjs --doctor` 可查看相关文件名和错误字段。
 
 ### 如何补充你自己的规则？
 
