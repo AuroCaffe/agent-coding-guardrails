@@ -9,6 +9,7 @@ import {
   expandHome,
   extractAbsolutePaths,
   extractReadRulePaths,
+  loadConfig,
   resolveStateDir,
   toPosixPath,
 } from '../src/core.mjs';
@@ -119,6 +120,112 @@ function createFixtureEnv() {
     cleanup: () => fs.rmSync(root, { recursive: true, force: true }),
   };
 }
+
+test('A root marker enables injection and Stop from a subdirectory without a path match', (t) => {
+  const fx = createFixtureEnv();
+  t.after(fx.cleanup);
+  const config = loadConfig(fx.configPath);
+  const frontend = config.profiles[0];
+  frontend.repoPathPattern = '/other-project$';
+  frontend.detectFiles = ['missing.json', 'tsconfig.json'];
+  frontend.requiredFiles = ['team-rules.md'];
+  fs.writeFileSync(fx.configPath, JSON.stringify({ profiles: [frontend] }));
+
+  const cwd = path.join(fx.feRepo, 'src');
+  fs.mkdirSync(cwd);
+  fs.writeFileSync(path.join(cwd, 'app.ts'), 'export const result = value as any;\n');
+  execFileSync('git', ['add', 'app.ts'], { cwd });
+  const payload = { cwd, session_id: 'markers', prompt: 'fix bug' };
+  assert.equal(runAdapter(CODEX_INJECT, payload, fx.env), '');
+  assert.equal(runAdapter(CODEX_STOP, payload, fx.env), '');
+
+  fs.writeFileSync(path.join(fx.feRepo, 'tsconfig.json'), '{}');
+  const context = JSON.parse(runAdapter(CODEX_INJECT, payload, fx.env)).hookSpecificOutput.additionalContext;
+  assert.match(context, /FE Guardrails Card/);
+  assert.match(context, /team-rules\.md/);
+  assert.equal(runAdapter(CODEX_INJECT, payload, fx.env), '');
+  const stop = JSON.parse(runAdapter(CODEX_STOP, payload, fx.env));
+  assert.equal(stop.decision, 'block');
+  assert.match(stop.reason, /src\/app\.ts:1/);
+});
+
+test('A fallback covers unmatched Git roots only and preserves the Antigravity intent gate', (t) => {
+  const fx = createFixtureEnv();
+  t.after(fx.cleanup);
+  const [frontend, fallback] = loadConfig(fx.configPath).profiles;
+  delete fallback.repoPathPattern;
+  fallback.fallback = true;
+  fallback.stopChecks = { forbiddenStagedPatterns: [{ pattern: 'README', message: 'Fallback hit' }] };
+  fs.writeFileSync(fx.configPath, JSON.stringify({ profiles: [fallback, frontend] }));
+
+  for (const repo of [fx.feRepo, fx.phpRepo]) {
+    fs.appendFileSync(path.join(repo, 'README.md'), 'change\n');
+    execFileSync('git', ['add', 'README.md'], { cwd: repo });
+  }
+  const payload = { cwd: fx.phpRepo, session_id: 'fallback', prompt: 'fix bug' };
+  assert.match(runAdapter(CODEX_INJECT, payload, fx.env), /PHP Guardrails Card/);
+  assert.match(runAdapter(CODEX_STOP, payload, fx.env), /Fallback hit/);
+  const known = { ...payload, cwd: fx.feRepo, session_id: 'known' };
+  const context = runAdapter(CODEX_INJECT, known, fx.env);
+  assert.match(context, /FE Guardrails Card/);
+  assert.doesNotMatch(context, /PHP Guardrails Card/);
+  assert.equal(runAdapter(CODEX_STOP, known, fx.env), '');
+  assert.equal(runAdapter(CODEX_INJECT, { ...payload, cwd: fx.homeDir, session_id: 'outside' }, fx.env), '');
+  const agy = { hookEventName: 'PreInvocation', conversationId: 'agy', workspacePaths: [fx.phpRepo] };
+  assert.deepEqual(JSON.parse(runAdapter(AGY_ADAPTER, { ...agy, lastUserInput: 'hello' }, fx.env)), {});
+  assert.match(runAdapter(AGY_ADAPTER, { ...agy, lastUserInput: 'fix bug' }, fx.env), /PHP Guardrails Card/);
+});
+
+test('profiles.d loads user profiles in order, keeps inline IDs and resolves cards from the config directory', (t) => {
+  const fx = createFixtureEnv();
+  t.after(fx.cleanup);
+  const dir = path.join(path.dirname(fx.configPath), 'profiles.d');
+  fs.mkdirSync(dir);
+  const profile = { id: 'extra', cardPath: 'cards/php.md', detectFiles: ['README.md'] };
+  const more = { profiles: [{ ...profile, id: 'frontend' }, { ...profile, id: 'last' }] };
+  fs.writeFileSync(path.join(dir, '20-more.json'), JSON.stringify(more));
+  fs.writeFileSync(path.join(dir, '10-extra.json'), JSON.stringify(profile));
+  fs.writeFileSync(path.join(dir, '15-invalid.json'), '{');
+  fs.writeFileSync(path.join(dir, '.disabled.json'), JSON.stringify({ ...profile, id: 'hidden' }));
+  const loaded = loadConfig(fx.configPath);
+  assert.deepEqual(loaded.profiles.map((p) => p.id), ['frontend', 'backend-php', 'extra', 'last']);
+  const context = runAdapter(CODEX_INJECT, { cwd: fx.feRepo, session_id: 'extra' }, fx.env);
+  assert.match(context, /FE Guardrails Card/);
+  assert.match(context, /PHP Guardrails Card/);
+  const doctor = execFileSync(NODE, [INSTALLER, '--doctor', '--home', fx.homeDir], {
+    encoding: 'utf8', env: { ...process.env, ...fx.env },
+  });
+  assert.match(doctor, /Profile \[extra\].*php\.md -> OK/);
+  assert.match(doctor, /15-invalid\.json/);
+  assert.match(doctor, /duplicate profile \[frontend\]/);
+});
+
+test('Invalid markers and malformed extra rules cannot disable valid checks', (t) => {
+  const fx = createFixtureEnv();
+  t.after(fx.cleanup);
+  const dir = path.join(path.dirname(fx.configPath), 'profiles.d');
+  fs.mkdirSync(dir);
+  const [profile] = loadConfig(fx.configPath).profiles;
+  delete profile.repoPathPattern;
+  delete profile.promptPattern;
+  fs.writeFileSync(path.join(fx.root, 'outside.json'), '{}');
+  profile.detectFiles = ['../outside.json', '..\\outside.json', fx.feRuleFile, '.agents', null];
+  fs.writeFileSync(fx.configPath, JSON.stringify({ profiles: [] }));
+  const extra = path.join(dir, 'frontend.json');
+  fs.writeFileSync(extra, JSON.stringify(profile));
+  const input = { cwd: fx.feRepo, session_id: 'markers', hook_event_name: 'UserPromptSubmit', prompt: 'fix bug' };
+  assert.equal(runAdapter(CLAUDE_ADAPTER, input, fx.env), '');
+
+  profile.detectFiles = ['.agents/rules/coding.md'];
+  fs.writeFileSync(extra, JSON.stringify(profile));
+  const bad = { ...profile, id: 'broken', stopChecks: { addedLineRules: [null] } };
+  fs.writeFileSync(path.join(dir, 'broken.json'), JSON.stringify(bad));
+  assert.match(runAdapter(CLAUDE_ADAPTER, input, fx.env), /FE Guardrails Card/);
+  fs.writeFileSync(path.join(fx.feRepo, 'bad.ts'), 'const x = value as any;\n');
+  execFileSync('git', ['add', 'bad.ts'], { cwd: fx.feRepo });
+  const result = runAdapter(CLAUDE_ADAPTER, { ...input, hook_event_name: 'Stop' }, fx.env);
+  assert.match(JSON.parse(result).reason, /bad\.ts:1/);
+});
 
 test('Codex inject: initial injection, deduplication, and compaction re-injection with rule index', () => {
   const fx = createFixtureEnv();

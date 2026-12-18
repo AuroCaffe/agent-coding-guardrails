@@ -98,7 +98,7 @@ node src/install.mjs --doctor
 npm test
 ```
 
-要在自己的项目里启用 diff 检查，请修改 `~/.config/agent-coding-guardrails/config.json` 中对应的 `repoPathPattern`，让它匹配 Git 仓库根路径。例如，项目目录名为 `shop-ui` 时可填写 `"(?:^|/)shop-ui$"`。
+要启用 diff 检查，可以用 `repoPathPattern` 匹配 Git 仓库根路径（例如 `"(?:^|/)shop-ui$"`），也可以[按文件识别仓库](#按文件识别仓库)，让不同目录名的项目复用同一套规则。
 
 ### 方式二：直接让你的 AI 自动安装并按你的仓库定制
 
@@ -117,6 +117,19 @@ npm test
 - `cards/*.md`：默认预置的 `general.md`、`typescript-frontend.md`、`php-legacy.md` 红线卡模板（支持 `~/`、`~\` 或相对 `config.json` 的路径），可按团队规范自由编辑（建议控制在 20–30 行内）。
 
 详细字段可参考 [`guardrails.config.example.json`](guardrails.config.example.json)。
+
+### 按文件识别仓库
+
+在 `config.json` 现有的前端 Profile 中加入 `"detectFiles": ["tsconfig.json"]`。只要 Git 仓库根目录有这个文件，规则注入和 Stop 检查都会选用这套规则，在子目录工作也有效。仅靠提示词匹配可以注入规则卡，但不会开启 diff 检查。
+
+- `repoPathPattern` 命中或 `detectFiles` 中任一文件存在即可匹配。填写相对 Git 根目录的具体文件路径。绝对路径、含 `..` 路径段的条目和目录会被忽略。多套规则可以同时生效。
+- 如需覆盖其他 Git 仓库，可以在 `profiles` 中加入 `{ "id": "general", "fallback": true, "cardPath": "cards/general.md" }`。本次请求没有匹配常规规则时才注入兜底卡。Stop 按仓库分别判断是否使用兜底规则，两种匹配都会执行 `globalStopChecks`。
+
+### 拆分规则配置
+
+也可以在当前 `config.json` 旁创建 `profiles.d/90-general.json`，把上面的兜底配置单独放进去。主文件需保留 `profiles` 数组，可以为空。每个文件可写一个 Profile，或写一个包含 `profiles` 数组的对象。规则卡的相对路径仍从主配置目录算起。
+
+程序先读取主配置，再按文件名顺序读取非隐藏的 `*.json` 文件。附加文件中重复的 ID 和无法读取的条目会被跳过。运行 `node src/install.mjs --doctor` 可查看已加载的规则卡和警告。
 
 ### 如何补充你自己的规则？
 

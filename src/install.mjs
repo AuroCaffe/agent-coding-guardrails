@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { resolveConfigRelativePath, resolveStateDir, toPosixPath } from './core.mjs';
+import { loadConfig, resolveConfigRelativePath, resolveStateDir, toPosixPath } from './core.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -258,7 +258,8 @@ function runDoctor(homeDir) {
 
   if (fs.existsSync(configFile)) {
     try {
-      const cfg = { ...JSON.parse(fs.readFileSync(configFile, 'utf8')), _configPath: configFile };
+      const cfg = loadConfig(configFile, (message) => console.log(`  Warning: ${message}`));
+      if (!cfg) throw new Error('Expected a readable config with a profiles array');
       console.log(`State dir: ${resolveStateDir({ config: cfg })}`);
       for (const p of cfg.profiles || []) {
         const card = resolveConfigRelativePath(p.cardPath, configFile, homeDir);

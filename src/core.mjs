@@ -90,7 +90,53 @@ export function readStdinSync() {
   }
 }
 
-export function loadConfig(explicitPath) {
+function validExtraProfile(profile) {
+  if (typeof profile?.id !== 'string' || !profile.id.trim()) return false;
+  if (profile.requiredFiles) {
+    if (!Array.isArray(profile.requiredFiles) || profile.requiredFiles.some((file) => typeof file !== 'string')) {
+      return false;
+    }
+  }
+  for (const key of ['forbiddenFilePatterns', 'forbiddenStagedPatterns', 'addedLineRules']) {
+    const rules = profile.stopChecks?.[key];
+    if (rules && (!Array.isArray(rules) || rules.some((rule) => !rule || typeof rule !== 'object'))) return false;
+  }
+  return true;
+}
+
+function appendProfiles(configPath, profiles, warn) {
+  const dir = path.join(path.dirname(configPath), 'profiles.d');
+  if (!fs.existsSync(dir)) return;
+  let names;
+  try {
+    names = fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && !entry.name.startsWith('.') && entry.name.endsWith('.json'))
+      .map((entry) => entry.name)
+      .sort();
+  } catch {
+    warn(`Cannot read ${dir}`);
+    return;
+  }
+
+  const ids = new Set(profiles.map((p) => p?.id));
+  for (const name of names) {
+    const data = loadJson(path.join(dir, name), null);
+    const entries = Array.isArray(data?.profiles) ? data.profiles : [data];
+    for (const profile of entries) {
+      if (!validExtraProfile(profile)) {
+        warn(`Skipping invalid profile in ${name}`);
+      } else if (ids.has(profile.id)) {
+        warn(`Skipping duplicate profile [${profile.id}] in ${name}`);
+      } else {
+        ids.add(profile.id);
+        profiles.push(profile);
+      }
+    }
+  }
+}
+
+export function loadConfig(explicitPath, warn = () => {}) {
   const defaultPath = path.join(os.homedir(), '.config', 'agent-coding-guardrails', 'config.json');
   const rawPath = explicitPath || process.env.AGENT_GUARDRAILS_CONFIG || defaultPath;
   const configPath = path.resolve(expandHome(rawPath));
@@ -100,6 +146,7 @@ export function loadConfig(explicitPath) {
     if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.profiles)) {
       return null;
     }
+    appendProfiles(configPath, parsed.profiles, warn);
     return { ...parsed, _configPath: configPath };
   } catch {
     return null;
@@ -362,6 +409,26 @@ function buildRuleIndexNotice(rulePaths) {
   );
 }
 
+function matchesRoot(root, profile, repoRe = compileRegex(profile.repoPathPattern, 'i')) {
+  if (repoRe?.test(toPosixPath(root))) return true;
+  if (!Array.isArray(profile.detectFiles)) return false;
+  return profile.detectFiles.some((file) => {
+    if (typeof file !== 'string' || !file.trim()) return false;
+    const rel = toPosixPath(file);
+    if (path.win32.isAbsolute(rel) || /^[a-z]:/i.test(rel) || rel.split('/').includes('..')) return false;
+    try {
+      return fs.statSync(path.join(root, rel), { throwIfNoEntry: false })?.isFile();
+    } catch {
+      return false;
+    }
+  });
+}
+
+function selectProfiles(profiles, matches, allowFallback = () => true) {
+  const matched = profiles.filter((p) => p && p.fallback !== true && matches(p));
+  return matched.length ? matched : profiles.filter((p) => p?.fallback === true && allowFallback(p));
+}
+
 function findMatchingGitRoots(cwd, toolTailText, repoRe) {
   if (!repoRe) return [];
   const candidates = new Set();
@@ -436,7 +503,7 @@ export function evaluateInject({
   const targetsNonCodeConfig = nonCodeTargetRe.test(prompt);
 
   const anyExplicitPromptProfile = config.profiles.some((p) => {
-    const pr = compileRegex(p.promptPattern, 'i');
+    const pr = compileRegex(p?.promptPattern, 'i');
     return Boolean(pr && pr.test(prompt));
   });
 
@@ -444,52 +511,66 @@ export function evaluateInject({
     return { injectedText: '', matchedProfileIds: [], isCompactedReinject: false };
   }
 
-  const matchedProfiles = [];
-  const missingWarnings = [];
-
   const cwdPosix = toPosixPath(cwd);
   const tailPosix = toPosixPath(toolTailText);
 
-  for (const profile of config.profiles) {
-    if (!profile?.id) continue;
+  // Path-only configurations need no additional Git calls.
+  const canInject = host !== 'antigravity' || hasCodingIntent;
+  const activeRoots = new Set();
+  const needsRoots = config.profiles.some((p) => p?.detectFiles?.length || p?.fallback === true);
+  if (canInject && !targetsNonCodeConfig && needsRoots) {
+    for (const dir of new Set(allWorkspaces)) {
+      if (typeof dir !== 'string') continue;
+      const root = runGit(dir, ['rev-parse', '--show-toplevel']).trim();
+      if (root) activeRoots.add(root);
+    }
+  }
+
+  const reinject = (profile) => isCompactedReinject && state.everSeen[profile.id];
+  const matchedProfiles = selectProfiles(
+    config.profiles,
+    (profile) => {
+      if (!profile.id) return false;
+      if (reinject(profile)) return true;
+      if (!canInject) return false;
+      const promptRe = compileRegex(profile.promptPattern, 'i');
+      if (hasCodingIntent && promptRe?.test(prompt)) return true;
+      if (targetsNonCodeConfig) return false;
+      const repoRe = compileRegex(profile.repoPathPattern, 'i');
+      if (repoRe?.test(cwdPosix) || (host !== 'antigravity' && repoRe?.test(tailPosix))) return true;
+      return [...activeRoots].some((root) => matchesRoot(root, profile, repoRe));
+    },
+    (profile) => profile.id && (reinject(profile) || (canInject && activeRoots.size > 0))
+  );
+
+  const missingWarnings = [];
+  for (const profile of matchedProfiles) {
+    if (!Array.isArray(profile.requiredFiles) || !profile.requiredFiles.length) continue;
     const repoRe = compileRegex(profile.repoPathPattern, 'i');
-    const promptRe = compileRegex(profile.promptPattern, 'i');
-
-    const cwdHit = Boolean(repoRe && !targetsNonCodeConfig && repoRe.test(cwdPosix));
-    const tailHit = Boolean(repoRe && !targetsNonCodeConfig && repoRe.test(tailPosix));
-    const promptHit = Boolean(hasCodingIntent && promptRe && promptRe.test(prompt));
-    const reinjectHit = Boolean(isCompactedReinject && state.everSeen[profile.id]);
-
-    // In Antigravity PreInvocation, require coding intent unless compaction just happened
-    const initialAllowed = host === 'antigravity' ? hasCodingIntent && (cwdHit || promptHit) : cwdHit || tailHit || promptHit;
-
-    if (initialAllowed || reinjectHit) {
-      matchedProfiles.push(profile);
-
-      if (Array.isArray(profile.requiredFiles) && profile.requiredFiles.length > 0 && repoRe) {
-        const roots = findMatchingGitRoots(cwd, toolTailText, repoRe);
-        const warned = Array.isArray(state.warnedMissing[profile.id]) ? state.warnedMissing[profile.id] : [];
-        const newMissing = [];
-        for (const root of roots) {
-          for (const rel of profile.requiredFiles) {
-            const full = path.join(root, rel);
-            if (!fs.existsSync(full)) {
-              const key = `${root}:${rel}`;
-              if (!warned.includes(key)) {
-                warned.push(key);
-                newMissing.push(`- ${root} (missing \`${rel}\`)`);
-              }
-            }
+    const roots = new Set(findMatchingGitRoots(cwd, toolTailText, repoRe));
+    for (const root of activeRoots) {
+      if (profile.fallback === true || matchesRoot(root, profile, repoRe)) roots.add(root);
+    }
+    const warned = Array.isArray(state.warnedMissing[profile.id]) ? state.warnedMissing[profile.id] : [];
+    const newMissing = [];
+    for (const root of roots) {
+      for (const rel of profile.requiredFiles) {
+        const full = path.join(root, rel);
+        if (!fs.existsSync(full)) {
+          const key = `${root}:${rel}`;
+          if (!warned.includes(key)) {
+            warned.push(key);
+            newMissing.push(`- ${root} (missing \`${rel}\`)`);
           }
         }
-        if (newMissing.length > 0) {
-          state.warnedMissing[profile.id] = warned;
-          missingWarnings.push(
-            `⚠️ [Guardrails Missing Required Rule/Symlink · ${profile.label || profile.id}]\n` +
-              newMissing.join('\n')
-          );
-        }
       }
+    }
+    if (newMissing.length > 0) {
+      state.warnedMissing[profile.id] = warned;
+      missingWarnings.push(
+        `⚠️ [Guardrails Missing Required Rule/Symlink · ${profile.label || profile.id}]\n` +
+          newMissing.join('\n')
+      );
     }
   }
 
@@ -608,11 +689,7 @@ function discoverChangedRepos({ host, cwd, toolTailText, editTailText, config })
     const top = runGit(dir, ['rev-parse', '--show-toplevel']).trim();
     if (!top || repos.has(top)) continue;
 
-    const topPosix = toPosixPath(top);
-    const matchedProfiles = config.profiles.filter((p) => {
-      const re = compileRegex(p.repoPathPattern, 'i');
-      return Boolean(re && re.test(topPosix));
-    });
+    const matchedProfiles = selectProfiles(config.profiles, (profile) => matchesRoot(top, profile));
     if (matchedProfiles.length === 0) continue;
 
     const status = runGit(top, ['status', '--porcelain=v1']);
