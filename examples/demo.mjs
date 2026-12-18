@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { evaluateInject, evaluateStop, loadConfig } from '../src/core.mjs';
+import { clearGitLocalEnv, evaluateInject, evaluateStop, loadConfig } from '../src/core.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const config = loadConfig(path.join(root, 'guardrails.config.example.json'));
@@ -12,9 +12,7 @@ const frontend = config.profiles.find((profile) => profile.id === 'frontend');
 frontend.cardPath = path.join(root, 'presets', 'typescript-frontend.md');
 config.profiles = [frontend];
 
-// A Git hook may pass its own repository and index to child processes.
-const localVars = execFileSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8' });
-for (const key of localVars.trim().split('\n')) delete process.env[key];
+clearGitLocalEnv();
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'acg-demo-'));
 try {
@@ -53,6 +51,22 @@ try {
   stageLabel('user.name.trim()');
   assert.equal(evaluateStop(session).shouldBlock, false);
   console.log('[PASS] The corrected diff triggered no block.');
+
+  const envFile = path.join(cwd, '.env');
+  fs.writeFileSync(envFile, 'DEMO=true\n');
+  execFileSync('git', ['add', '--force', '--', '.env'], { cwd });
+  console.log('\n[STAGED] .env and src/user.ts in the temporary repo');
+  const stagedEnv = evaluateStop(session);
+  assert.ok(stagedEnv.shouldBlock);
+  assert.match(stagedEnv.reason, /\[Common\].*: \.env$/m);
+  console.log('[BLOCK]', stagedEnv.reason);
+
+  execFileSync('git', ['rm', '--cached', '--', '.env'], { cwd });
+  assert.equal(fs.readFileSync(envFile, 'utf8').trim(), 'DEMO=true');
+  const staged = execFileSync('git', ['diff', '--cached', '--name-only'], { cwd, encoding: 'utf8' });
+  assert.equal(staged.trim(), 'src/user.ts');
+  assert.equal(evaluateStop(session).shouldBlock, false);
+  console.log('[PASS] The demo unstaged .env. The file is still local and src/user.ts is still staged.');
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
