@@ -1,7 +1,7 @@
 {
   "name": "agent-coding-guardrails",
   "version": "0.1.3",
-  "description": "Zero-dependency lifecycle hooks for Codex, Antigravity, and Claude Code: on-demand guardrail cards, compaction-aware re-injection with read-rule index, and deterministic stop-time diff checks.",
+  "description": "Share project rules across AI coding assistants. Load rules by repository, restore them after context compaction and check Git diffs before the agent finishes. Built-in adapters for Codex, Claude Code and Antigravity.",
   "type": "module",
   "license": "MIT",
   "author": "AuroCaffe",

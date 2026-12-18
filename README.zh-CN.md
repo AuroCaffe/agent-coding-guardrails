@@ -1,8 +1,10 @@
 # Agent Coding Guardrails
 
-**上下文压缩后，补回项目规范。AI 结束回复前，检查它刚改的代码。**
+**一套工程规范，多种 AI 编程助手共用。**
 
-使用 **Codex、Claude Code 或 Antigravity** 时，长对话压缩后只要说一句「继续」，Hook 就会补回之前匹配的规则卡，列出最近读过的规则文件。如果 AI 还是写了 `as any`，前端预设会从 Git diff 中找出具体行号，要求它修正。
+本地 Hook 根据仓库和当前任务加载简短的规则卡。长对话压缩后，哪怕只说一句「继续」，Hook 也会补回此前生效的规则卡，列出最近读过的规则文件。AI 结束回复前，Hook 再检查 Git diff，把具体问题反馈给它。
+
+目前**内置 Codex、Claude Code 和 Antigravity 适配器**。其他工具如果提供相应的 Hook 或等效接口，也可以通过编写适配器复用同一套规则。
 
 [English](README.md) · 简体中文 · [免安装体验](#免安装体验) · [快速开始](#快速开始) · [AI 自动安装指引 (`AGENTS.md`)](AGENTS.md) · [更新日志 (`CHANGELOG.md`)](CHANGELOG.md)
 
@@ -55,7 +57,7 @@ flowchart TD
 ### 核心特性
 
 - **零外部依赖、跨平台 & Fail-open**：纯 Node.js（`>= 18`）内置模块，原生支持 **macOS / Linux / Windows**（兼容 Windows `cmd /c` 双引号命令、盘符/反斜杠及 `~` 8.3 短路径）；任何异常静默放行，绝不卡死正常会话。
-- **一套配置覆盖三端**：同一份 `config.json` 与红线速查卡，同时支持 **Codex**、**Antigravity**、**Claude Code**。
+- **通用规则和项目规则分开配置**：用一份 `config.json` 在所有匹配的仓库中检查误暂存的 `.env`，在前端项目中检查新增的 `as any`，在旧版 PHP 服务中检查不兼容的语法。
 - **可视化 `rules_loaded:` 回执**：引导 Agent 在每次改完代码的回复末尾附一行 `rules_loaded:` 实读清单（列出实际加载的红线卡与仓库规则/Skill），规则是否生效肉眼可见、方便核对。
 - **Code Review 四项固定结论**：预设红线卡约定仅在代码审查（PR / MR / diff）结尾输出 4 项精简结论（标「通过／有问题／未核实」并附一条依据）：是否超出需求、是否新增无依据兜底/吞错/冗余判空、是否优先复用现有逻辑、是否遵循同文件/同模块既有风格，平时写代码零打扰。
 - **压缩感知重注入 + 轻量已读规则索引**：
@@ -69,13 +71,15 @@ flowchart TD
 
 ---
 
-## 三端支持矩阵
+## 内置适配器
 
 | 宿主 | 事前注入事件 | 压缩事件标识 | 事后拦截事件 | 配置位置 |
 | --- | --- | --- | --- | --- |
 | **Codex** | `UserPromptSubmit` | `"type": "compacted"` | `Stop`（`decision: "block"`） | `~/.codex/hooks.json` |
 | **Antigravity** | `PreInvocation` | `"type": "CHECKPOINT"` | `Stop`（`decision: "continue"`） | `~/.gemini/config/plugins/agent-coding-guardrails/` |
 | **Claude Code** | `UserPromptSubmit` | `compact_boundary` / `compacted` | `Stop`（`decision: "block"`） | `~/.claude/settings.json` |
+
+**如何接入其他工具？** 保留现有的[规则配置](guardrails.config.example.json)和[规则卡](presets/)，参照[内置适配器](src/adapters/)把工具提交提示词、准备结束回复时的事件接到[共享检查逻辑](src/core.mjs)，再按工具要求返回结果。要支持压缩后恢复规则，还需识别该工具的压缩标记并读取其会话记录。
 
 ---
 

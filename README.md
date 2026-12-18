@@ -1,8 +1,10 @@
 # Agent Coding Guardrails
 
-**Keep project rules in context after compaction. Catch violations before your agent finishes.**
+**One set of project rules for your team's AI coding assistants.**
 
-Hooks for **Codex, Claude Code and Antigravity** restore a short rule card and list recently read rule files when you say “continue” after compaction. If the agent still adds `as any`, the TypeScript preset flags the exact line in the Git diff and asks for a fix.
+Local hooks load a short rule card for the repository and task at hand. After context compaction, they restore the active cards and list recently read rule files. Before the agent finishes, they check the Git diff and point it to violations.
+
+**Built-in adapters** for Codex, Claude Code and Antigravity share the same rules. Other tools with compatible hooks can reuse those rules through a custom adapter.
 
 English · [简体中文](README.zh-CN.md) · [Try the demo](#try-the-demo) · [Quick start](#quick-start) · [AI Agent Auto-Install Guide (`AGENTS.md`)](AGENTS.md) · [Changelog](CHANGELOG.md)
 
@@ -51,7 +53,7 @@ flowchart TD
 ### Key Features
 
 - **Zero npm dependencies & cross-platform**: Pure Node.js (`>= 18`) built-ins only, supporting **macOS, Linux, and Windows** (including Windows `cmd /c` double-quoted paths, drive letters, JSON-escaped backslashes, and 8.3 short paths with `~`). Fail-open by design — never breaks your chat session.
-- **Multi-host single core**: Supports **Codex**, **Antigravity**, and **Claude Code** from one shared `config.json` and guardrail card set.
+- **Shared rules, different repositories**: Use one `config.json` to flag staged `.env` files across matched repositories, restrict `as any` in a TypeScript app and flag syntax incompatible with older PHP versions in another project.
 - **Auditable `rules_loaded:` receipt**: Prompts the agent to end code-edit replies with a one-line `rules_loaded:` receipt listing the actual guardrail card and repository rule/skill files read, making rule adherence immediately visible.
 - **Structured 4-point code review verdict**: Preset cards prompt code reviews (PR / MR / diff) to conclude with a concise 4-point check (`Pass / Issue / Unverified` + 1-line evidence): scope discipline, no speculative fallbacks/swallowed errors, reuse of matching existing logic, and adherence to local conventions — without adding noise to regular code edits.
 - **Compaction-aware re-injection**: Streams transcripts in 1 MB chunks to detect compaction (`compacted` / `CHECKPOINT` / `compact_boundary`) and re-injects previously active profiles even if your next message is just `"continue"`.
@@ -64,13 +66,15 @@ flowchart TD
 
 ---
 
-## Host Support Matrix
+## Built-in adapters
 
 | Host | Inject Hook | Compaction Detection | Stop Hook | Config Target |
 | --- | --- | --- | --- | --- |
 | **Codex** | `UserPromptSubmit` | `"type": "compacted"` | `Stop` (`decision: "block"`) | `~/.codex/hooks.json` |
 | **Antigravity** | `PreInvocation` | `"type": "CHECKPOINT"` | `Stop` (`decision: "continue"`) | `~/.gemini/config/plugins/agent-coding-guardrails/` |
 | **Claude Code** | `UserPromptSubmit` | `compact_boundary` / `compacted` | `Stop` (`decision: "block"`) | `~/.claude/settings.json` |
+
+**Adding another tool.** Keep your [rules](guardrails.config.example.json) and [cards](presets/). Map the tool's prompt and stop events (or equivalent callbacks) to the [shared checks](src/core.mjs) and translate the results back into the format the tool expects. Rule recovery also needs a way to recognize compaction and read the tool's session history. See the [existing adapters](src/adapters/).
 
 ---
 
