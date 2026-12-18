@@ -1,10 +1,26 @@
 # Agent Coding Guardrails
 
-**适用于 Codex、Antigravity（反重力）与 Claude Code 的零依赖生命周期 Hook 引擎。**
+**上下文压缩后，补回项目规范。AI 结束回复前，检查它刚改的代码。**
 
-通过「按需注入精简红线卡 + 上下文压缩自动重注入与已读规则索引 + 回复前确定性 Diff 拦截」，在不烧 Token、不反复重读的前提下，让 AI 编码规范真正落地。
+使用 **Codex、Claude Code 或 Antigravity** 时，长对话压缩后只要说一句「继续」，Hook 就会补回之前匹配的规则卡，列出最近读过的规则文件。如果 AI 还是写了 `as any`，前端预设会从 Git diff 中找出具体行号，要求它修正。
 
-[English](README.md) · 简体中文 · [AI 自动安装指引 (`AGENTS.md`)](AGENTS.md) · [更新日志 (`CHANGELOG.md`)](CHANGELOG.md)
+[English](README.md) · 简体中文 · [免安装体验](#免安装体验) · [快速开始](#快速开始) · [AI 自动安装指引 (`AGENTS.md`)](AGENTS.md) · [更新日志 (`CHANGELOG.md`)](CHANGELOG.md)
+
+![模拟 Codex 会话，压缩后补回规则卡，定位 src/user.ts 第 3 行新增的 as any，去掉断言后通过检查](docs/images/guardrails-zh.gif)
+
+## 免安装体验
+
+准备好 Git 和 Node.js 18+，就能运行[示例](examples/demo.mjs)。无需安装 npm 依赖、配置全局 Hook 或登录 AI 账号。
+
+```bash
+git clone https://gitee.com/AuroCaffe/agent-coding-guardrails.git
+cd agent-coding-guardrails
+node examples/demo.mjs
+```
+
+也可以从 [GitHub](https://github.com/AuroCaffe/agent-coding-guardrails) 克隆。已有仓库的读者在项目根目录执行最后一行即可。
+
+脚本在临时 Git 仓库中模拟 Codex 事件，调用项目的实际检查逻辑。你会看到压缩后补回的规则，以及 `src/user.ts:3` 触发的 `BLOCK`。脚本去掉断言后再次检查，结果变为 `PASS`。演示结束后自动清理临时目录，保留你原有的配置。
 
 ---
 
@@ -67,10 +83,9 @@ flowchart TD
 
 ### 方式一：命令行一键安装
 
-```bash
-git clone https://github.com/AuroCaffe/agent-coding-guardrails.git
-cd agent-coding-guardrails
+按[上面的步骤](#免安装体验)克隆项目并进入目录，演示命令可以跳过。
 
+```bash
 # 选择宿主：codex | antigravity | claude | all
 node src/install.mjs --target all
 
@@ -78,6 +93,8 @@ node src/install.mjs --target all
 node src/install.mjs --doctor
 npm test
 ```
+
+要在自己的项目里启用 diff 检查，请修改 `~/.config/agent-coding-guardrails/config.json` 中对应的 `repoPathPattern`，让它匹配 Git 仓库根路径。例如，项目目录名为 `shop-ui` 时可填写 `"(?:^|/)shop-ui$"`。
 
 ### 方式二：直接让你的 AI 自动安装并按你的仓库定制
 

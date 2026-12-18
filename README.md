@@ -1,10 +1,24 @@
 # Agent Coding Guardrails
 
-**Zero-dependency lifecycle hooks for Codex, Antigravity, and Claude Code.**
+**Keep project rules in context after compaction. Catch violations before your agent finishes.**
 
-Inject high-density coding guardrail cards on demand, automatically re-inject them after context compaction with a lightweight **read-rules index**, and block deterministic rule violations right before the agent finishes replying.
+Hooks for **Codex, Claude Code and Antigravity** restore a short rule card and list recently read rule files when you say “continue” after compaction. If the agent still adds `as any`, the TypeScript preset flags the exact line in the Git diff and asks for a fix.
 
-English · [简体中文](README.zh-CN.md) · [AI Agent Auto-Install Guide (`AGENTS.md`)](AGENTS.md) · [Changelog](CHANGELOG.md)
+English · [简体中文](README.zh-CN.md) · [Try the demo](#try-the-demo) · [Quick start](#quick-start) · [AI Agent Auto-Install Guide (`AGENTS.md`)](AGENTS.md) · [Changelog](CHANGELOG.md)
+
+![Simulated Codex session showing a restored rule card, an as any violation at src/user.ts:3 and the corrected diff](docs/images/guardrails-en.gif)
+
+## Try the demo
+
+With Git and Node.js 18+, run the [example](examples/demo.mjs) in a local checkout. No npm dependencies, agent account or global hooks required.
+
+```bash
+git clone https://github.com/AuroCaffe/agent-coding-guardrails.git
+cd agent-coding-guardrails
+node examples/demo.mjs
+```
+
+The demo simulates Codex events and runs the actual checks in a temporary Git repository. Watch the rule return after compaction, then see `BLOCK` at `src/user.ts:3` turn into `PASS` when the script removes the cast. It cleans up afterwards and leaves your settings untouched.
 
 ---
 
@@ -64,10 +78,9 @@ flowchart TD
 
 ### Option 1: Install via CLI
 
-```bash
-git clone https://github.com/AuroCaffe/agent-coding-guardrails.git
-cd agent-coding-guardrails
+From the [checkout above](#try-the-demo), choose a host. Running the demo is optional.
 
+```bash
 # Pick one host: codex | antigravity | claude | all
 node src/install.mjs --target all
 
@@ -75,6 +88,8 @@ node src/install.mjs --target all
 node src/install.mjs --doctor
 npm test
 ```
+
+To enable diff checks in your own repo, set the profile’s `repoPathPattern` in `~/.config/agent-coding-guardrails/config.json` to match its Git root. For example, use `"(?:^|/)shop-ui$"` for a directory named `shop-ui`.
 
 ### Option 2: Let Your AI Agent Install & Customize It
 
