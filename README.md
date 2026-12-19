@@ -40,7 +40,7 @@ Relying solely on `AGENTS.md` / `CLAUDE.md` breaks down in real multi-repo workf
 
 ```mermaid
 flowchart TD
-    A["Single Source of Truth<br/>~24-line Guardrail Cards + config.json"] --> B["Pre-Turn Inject Hook<br/>Codex / Claude: UserPromptSubmit<br/>Antigravity: PreInvocation"]
+    A["Single Source of Truth<br/>~24-line Guardrail Cards + config.json"] --> B["Injection hooks<br/>Codex / Claude: UserPromptSubmit + SessionStart(compact)<br/>Antigravity: PreInvocation"]
     B --> C{"Coding context matched<br/>or compaction occurred?"}
     C -- "No / Already injected" --> D["Silent no-op (0 extra tokens)"]
     C -- "First match" --> E["Inject profile guardrail card once"]
@@ -60,7 +60,7 @@ flowchart TD
 - **Shared rules, different repositories**: Use one `config.json` to flag staged `.env` files across matched repositories, restrict `as any` in a TypeScript app and flag syntax incompatible with older PHP versions in another project.
 - **Auditable `rules_loaded:` receipt**: Prompts the agent to end code-edit replies with a one-line `rules_loaded:` receipt listing the actual guardrail card and repository rule/skill files read, making rule adherence immediately visible.
 - **Structured 4-point code review verdict**: Preset cards prompt code reviews (PR / MR / diff) to conclude with a concise 4-point check (`Pass / Issue / Unverified` + 1-line evidence): scope discipline, no speculative fallbacks/swallowed errors, reuse of matching existing logic, and adherence to local conventions — without adding noise to regular code edits.
-- **Compaction-aware re-injection**: Streams transcripts in 1 MB chunks to detect compaction (`compacted` / `CHECKPOINT` / `compact_boundary`) and re-injects previously active profiles even if your next message is just `"continue"`.
+- **Compaction recovery** restores the session's active cards before the first continuation on supported hosts. If the native event is unavailable, the next prompt can recover the cards from a new transcript marker.
 - **Lightweight read-rules index (anti-re-read loop)**: On compaction, extracts recently read rule paths from the last 512 KB of tool calls (deduplicated via `realpath`, capped at 8) and reminds the agent to re-read **only** what's needed before non-trivial edits.
 - **Deterministic `Stop` guardrails**:
   - Scans added lines (`+`) only, skipping comments and (optionally) test files & string literals.
@@ -74,9 +74,11 @@ flowchart TD
 
 | Host | Inject Hook | Compaction Detection | Stop Hook | Config Target |
 | --- | --- | --- | --- | --- |
-| **Codex** | `UserPromptSubmit` | `"type": "compacted"` | `Stop` (`decision: "block"`) | `~/.codex/hooks.json` |
+| **Codex** | `UserPromptSubmit` + `SessionStart` | `source: compact` or `compacted` in the transcript | `Stop` (`decision: "block"`) | `~/.codex/hooks.json` |
 | **Antigravity** | `PreInvocation` | `"type": "CHECKPOINT"` | `Stop` (`decision: "continue"`) | `~/.gemini/config/plugins/agent-coding-guardrails/` |
-| **Claude Code** | `UserPromptSubmit` | `compact_boundary` / `compacted` | `Stop` (`decision: "block"`) | `~/.claude/settings.json` |
+| **Claude Code** | `UserPromptSubmit` + `SessionStart` | `source: compact` or `compact_boundary` / `compacted` in the transcript | `Stop` (`decision: "block"`) | `~/.claude/settings.json` |
+
+[Codex](https://developers.openai.com/codex/hooks/#sessionstart) and [Claude Code](https://code.claude.com/docs/en/hooks-guide#re-inject-context-after-compaction) use a synchronous `SessionStart` hook limited to `compact`. [Antigravity](https://antigravity.google/docs/hooks/) restores at the first model invocation where a new checkpoint is visible. If the host delays writing the checkpoint, recovery waits for it.
 
 **Adding another tool.** Keep your [rules](guardrails.config.example.json) and [cards](presets/). Map the tool's prompt and stop events (or equivalent callbacks) to the [shared checks](src/core.mjs) and translate the results back into the format the tool expects. Rule recovery also needs a way to recognize compaction and read the tool's session history. See the [existing adapters](src/adapters/).
 
@@ -96,6 +98,8 @@ node src/install.mjs --target all
 node src/install.mjs --doctor
 npm test
 ```
+
+**Review new Codex hooks** in `/hooks` or Settings → Hooks. [Codex skips untrusted definitions](https://developers.openai.com/codex/hooks/#review-and-trust-hooks). The installer does not change trust settings.
 
 **Check your repository after installation.** Diff checks, including staged `.env` checks, only run when a profile matches your repository. Run this command in the guardrails checkout, replacing the example path with your project directory or a subdirectory.
 
@@ -164,14 +168,19 @@ Keep a `profiles` array in the main file, even if empty. Each extra file can con
 
 ## Upgrade
 
+Run the installer again from the same checkout to register the compact event. Replace `codex` with `claude` or `antigravity` for another host. Use `all` only if you want all three.
+
 ```bash
 cd agent-coding-guardrails
-git pull
-node src/install.mjs --target all
+git pull --ff-only
+node src/install.mjs --target codex
+node src/install.mjs --doctor
 npm test
 ```
 
-> Existing `~/.config/agent-coding-guardrails/config.json` and `cards/*.md` are preserved during upgrades. See [`CHANGELOG.md`](CHANGELOG.md) for what changed and any optional preset card additions.
+Existing `config.json`, `profiles.d/`, cards and unrelated hooks are preserved. No need to uninstall first. See [the changelog](CHANGELOG.md).
+
+If `--doctor` reports `PARTIAL`, check the listed missing events. `INSTALLED` describes registration only. After reviewing the new hook, test a session with an active card. Check the first request after compaction for one copy of that card and the next ordinary prompt for no duplicate. Keep the checkout in place because the hooks reference its scripts.
 
 ## Uninstall
 

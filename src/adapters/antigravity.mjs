@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { evaluateInject, evaluateStop, loadConfig, readStdinSync } from '../core.mjs';
+import { evaluateInject, evaluateStop, expandHome, loadConfig, readStdinSync } from '../core.mjs';
 
 function main() {
   const raw = readStdinSync();
@@ -21,7 +21,7 @@ function main() {
       cwd: typeof input.cwd === 'string' ? input.cwd : '',
       workspacePaths: Array.isArray(input.workspacePaths) ? input.workspacePaths : [],
       prompt: typeof input.lastUserInput === 'string' ? input.lastUserInput : '',
-      transcriptPath: typeof input.transcriptPath === 'string' ? input.transcriptPath : '',
+      transcriptPath: expandHome(input.transcriptPath),
       config,
     });
     if (!injectedText) {
@@ -48,7 +48,7 @@ function main() {
       sessionId: input.conversationId,
       cwd: typeof input.cwd === 'string' ? input.cwd : '',
       workspacePaths: Array.isArray(input.workspacePaths) ? input.workspacePaths : [],
-      transcriptPath: typeof input.transcriptPath === 'string' ? input.transcriptPath : '',
+      transcriptPath: expandHome(input.transcriptPath),
       continuationActive: input.continuationActive === true,
       terminationReason: typeof input.terminationReason === 'string' ? input.terminationReason : '',
       config,

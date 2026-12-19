@@ -33,6 +33,8 @@ The installer:
 - Backs up existing `~/.codex/hooks.json` or `~/.claude/settings.json` before idempotent incremental merging;
 - Installs Antigravity as an isolated native plugin under `~/.gemini/config/plugins/agent-coding-guardrails/`.
 
+For upgrades, rerun the installer in the original checkout to add the compact event. Preserve existing cards, profile files and user settings. Only customize rules when the user requests rule changes. Ask the user to review new Codex definitions in `/hooks`. Never modify their trust records.
+
 ## 4. Customize for the User's Repositories
 
 Ask or inspect the user's workspace names and tech stack, then update `~/.config/agent-coding-guardrails/config.json`:
@@ -48,6 +50,8 @@ Always run both commands and report their results:
 npm test
 node src/install.mjs --doctor
 ```
+
+The doctor checks registration. A `PARTIAL` result lists missing events. Verify runtime delivery separately by checking the first continuation after compaction and the next ordinary prompt for duplicates.
 
 To cleanly revert at any time:
 

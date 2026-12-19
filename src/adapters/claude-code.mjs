@@ -10,9 +10,11 @@ function main() {
 
   const eventName = input.hook_event_name || '';
 
-  if (eventName === 'UserPromptSubmit') {
+  const nativeCompact = eventName === 'SessionStart' && input.source === 'compact';
+  if (eventName === 'UserPromptSubmit' || (nativeCompact && input.session_id)) {
     const { injectedText } = evaluateInject({
       host: 'claude',
+      nativeCompact,
       sessionId: input.session_id,
       cwd: typeof input.cwd === 'string' ? input.cwd : '',
       prompt: typeof input.prompt === 'string' ? input.prompt : '',
@@ -23,7 +25,7 @@ function main() {
     process.stdout.write(
       JSON.stringify({
         hookSpecificOutput: {
-          hookEventName: 'UserPromptSubmit',
+          hookEventName: eventName,
           additionalContext: injectedText,
         },
       })
