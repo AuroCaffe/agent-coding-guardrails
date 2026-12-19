@@ -239,11 +239,14 @@ function collectGitWrites(command, workdir, edits, commits) {
   }
 }
 
-function extractToolTextFromLine(line, host, texts, edits, commits) {
+function collectTranscriptLine(line, host, texts, edits, commits) {
   if (host === 'antigravity') {
-    if (!line.includes('"tool_calls"')) return;
+    if (!line.includes('"tool_calls"') && !line.includes('"CHECKPOINT"')) return;
     try {
       const obj = JSON.parse(line);
+      if (obj.type === 'CHECKPOINT' && Number.isInteger(obj.step_index)) {
+        return `${obj.step_index}:${obj.created_at || ''}`;
+      }
       for (const tc of obj?.tool_calls || []) {
         const name = String(tc?.name || '');
         const args = tc?.args ?? tc?.arguments;
@@ -355,8 +358,9 @@ export function readTranscriptInfo(transcriptPath, host = 'codex', maxTailBytes 
         const bytesRead = fs.readSync(fd, buf, 0, toRead, offset);
         if (bytesRead <= 0) break;
         const text = carry + buf.toString('utf8', 0, bytesRead);
-        const matches = text.match(compactRe);
-        if (matches) compactedCount += matches.length;
+        for (const match of text.matchAll(compactRe)) {
+          if (match.index + match[0].length > carry.length) compactedCount++;
+        }
         carry = text.slice(-40);
         offset += bytesRead;
       }
@@ -368,12 +372,15 @@ export function readTranscriptInfo(transcriptPath, host = 'codex', maxTailBytes 
       const allToolTexts = [];
       const editToolTexts = [];
 
+      let checkpointId;
       for (const line of rawTail.split('\n')) {
-        extractToolTextFromLine(line, host, allToolTexts, editToolTexts, commits);
+        const id = collectTranscriptLine(line, host, allToolTexts, editToolTexts, commits);
+        if (id) checkpointId = id;
       }
 
       return {
         compactedCount,
+        checkpointId,
         toolTailText: allToolTexts.join('\n'),
         editTailText: editToolTexts.join('\n'),
         commits,
@@ -510,6 +517,7 @@ function discoverGitRoots({ cwd, workspacePaths, editTailText, commits, scopeRe 
 
 export function evaluateInject({
   host = 'codex',
+  nativeCompact = false,
   sessionId = 'default',
   cwd = '',
   workspacePaths = [],
@@ -543,9 +551,13 @@ export function evaluateInject({
     if (v) state.everSeen[k] = true;
   }
 
-  const { compactedCount, toolTailText, editTailText, commits } = readTranscriptInfo(transcriptPath, host);
+  const { compactedCount, checkpointId, toolTailText, editTailText, commits } = readTranscriptInfo(transcriptPath, host);
   const hadSeenAny = Object.values(state.everSeen).some(Boolean);
-  const isCompactedReinject = compactedCount > state.compactedCount && hadSeenAny;
+  // A rotated Antigravity transcript can contain the same number of checkpoints.
+  const newMarker = checkpointId && rawState.checkpointId
+    ? checkpointId !== rawState.checkpointId
+    : compactedCount > state.compactedCount;
+  const isCompactedReinject = hadSeenAny && (nativeCompact || newMarker);
 
   const hasCodingIntent = codingIntentRe.test(prompt);
   const targetsNonCodeConfig = nonCodeTargetRe.test(prompt);
@@ -555,11 +567,12 @@ export function evaluateInject({
     return Boolean(pr && pr.test(prompt));
   });
 
-  if (advisoryOnlyRe.test(prompt) && !anyExplicitPromptProfile) {
+  const restoreOnly = nativeCompact || (advisoryOnlyRe.test(prompt) && !anyExplicitPromptProfile);
+  if (restoreOnly && !isCompactedReinject) {
     return { injectedText: '', matchedProfileIds: [], isCompactedReinject: false };
   }
 
-  const canInject = host !== 'antigravity' || hasCodingIntent;
+  const canInject = !restoreOnly && (host !== 'antigravity' || hasCodingIntent);
   const needsRoots =
     workspacePaths.length > 0 || editTailText.length > 0 ||
     config.profiles.some((p) => p?.detectFiles?.length || p?.fallback === true || p?.requiredFiles?.length);
@@ -655,7 +668,9 @@ export function evaluateInject({
     if (notice) sections.push(notice);
   }
 
-  state.compactedCount = Math.max(state.compactedCount, compactedCount);
+  // SessionStart can arrive before the marker is flushed. Consume it ahead of the prompt fallback.
+  state.compactedCount = checkpointId ? compactedCount : Math.max(state.compactedCount + Number(nativeCompact), compactedCount);
+  state.checkpointId = checkpointId || rawState.checkpointId;
   saveJson(stateFile, state);
 
   return {

@@ -2,6 +2,16 @@
 
 All notable changes to `agent-coding-guardrails` are documented in this file.
 
+## [v0.1.4] - Unreleased
+
+### Fixed
+- Restore active rule cards and their recent rule index before the first continuation after compaction. Codex and Claude Code listen for `SessionStart` with source `compact`. Antigravity restores on the first `PreInvocation` that sees a new checkpoint, including during an advisory turn.
+- Keep the prompt fallback for hosts that miss the event. Avoid counting a late marker or a marker on a 1 MiB read boundary twice.
+- Upgrade and uninstall only the managed commands. Preserve other handlers in the same group, custom Antigravity plugin fields, and existing cards, profiles and configuration.
+
+### Upgrade
+- Rerun `node src/install.mjs --target <host>` in the updated checkout for each installed host. Review new Codex hooks in `/hooks`. Run `node src/install.mjs --doctor` to identify incomplete registrations. No rule migration is needed.
+
 ## [v0.1.3] - 2026-12-15
 
 ### Added

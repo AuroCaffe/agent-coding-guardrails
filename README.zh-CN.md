@@ -44,7 +44,7 @@ node examples/demo.mjs
 
 ```mermaid
 flowchart TD
-    A["单一真源<br/>~24行红线速查卡 + config.json"] --> B["事前自动注入 Hook<br/>Codex / Claude: UserPromptSubmit<br/>Antigravity: PreInvocation"]
+    A["单一真源<br/>~24行红线速查卡 + config.json"] --> B["注入事件<br/>Codex / Claude: UserPromptSubmit + SessionStart(compact)<br/>Antigravity: PreInvocation"]
     B --> C{"命中业务仓编码上下文<br/>或刚发生上下文压缩?"}
     C -- "否 / 同周期已注入" --> D["静默放行 (0 额外 Token)"]
     C -- "首次命中" --> E["按需注入对应红线卡 (同会话每端仅 1 次)"]
@@ -66,7 +66,7 @@ flowchart TD
 - **Code Review 四项固定结论**：预设红线卡约定仅在代码审查（PR / MR / diff）结尾输出 4 项精简结论（标「通过／有问题／未核实」并附一条依据）：是否超出需求、是否新增无依据兜底/吞错/冗余判空、是否优先复用现有逻辑、是否遵循同文件/同模块既有风格，平时写代码零打扰。
 - **压缩感知重注入 + 轻量已读规则索引**：
   - 1 MB 分块流式扫描大 transcript 统计压缩次数（`compacted` / `CHECKPOINT` / `compact_boundary`）；
-  - 压缩后即便只发一句“继续”，也会把此前触碰过的 Profile 红线卡自动补回，并从最近 512 KB 工具调用提取近期实际读过的规则路径（`realpath` 去重，最多 8 条），仅提示“准备编辑代码且涉及细则时按需回读”。
+  - 支持压缩事件的宿主在首次续写前恢复当前会话已启用的卡片。若原生事件未送达，下一次提问可通过日志中的新标记补回。索引从最近 512 KiB 工具调用提取规则路径，按 `realpath` 去重，默认最多 8 条。
 - **确定性 `Stop` 硬红线拦截**：
   - 只检查新增行（`+`），自动跳过注释行，可选跳过测试文件与字符串字面量防误报；
   - 兼容“刚 `git commit` 完工作区干净”的场景（15 分钟内自动扫 `HEAD`）；
@@ -79,9 +79,13 @@ flowchart TD
 
 | 宿主 | 事前注入事件 | 压缩事件标识 | 事后拦截事件 | 配置位置 |
 | --- | --- | --- | --- | --- |
-| **Codex** | `UserPromptSubmit` | `"type": "compacted"` | `Stop`（`decision: "block"`） | `~/.codex/hooks.json` |
+| **Codex** | `UserPromptSubmit` + `SessionStart` | `source: compact` 或日志中的 `compacted` | `Stop`（`decision: "block"`） | `~/.codex/hooks.json` |
 | **Antigravity** | `PreInvocation` | `"type": "CHECKPOINT"` | `Stop`（`decision: "continue"`） | `~/.gemini/config/plugins/agent-coding-guardrails/` |
-| **Claude Code** | `UserPromptSubmit` | `compact_boundary` / `compacted` | `Stop`（`decision: "block"`） | `~/.claude/settings.json` |
+| **Claude Code** | `UserPromptSubmit` + `SessionStart` | `source: compact` 或日志中的 `compact_boundary` / `compacted` | `Stop`（`decision: "block"`） | `~/.claude/settings.json` |
+
+[Codex](https://developers.openai.com/codex/hooks/#sessionstart) 和 [Claude Code](https://code.claude.com/docs/en/hooks-guide#re-inject-context-after-compaction) 的同步 `SessionStart` 只匹配 `compact`。[Antigravity](https://antigravity.google/docs/hooks/) 在首次看到新检查点的 `PreInvocation` 恢复。如果宿主延迟写入检查点，恢复也会相应延后。
+
+使用 Codex 时，请在 `/hooks` 或设置中的 Hooks 页面审核新增定义。[Codex 会跳过未信任的 Hook](https://developers.openai.com/codex/hooks/#review-and-trust-hooks)。安装器不会更改你的信任设置。
 
 **如何接入其他工具？** 保留现有的[规则配置](guardrails.config.example.json)和[规则卡](presets/)，参照[内置适配器](src/adapters/)把工具提交提示词、准备结束回复时的事件接到[共享检查逻辑](src/core.mjs)，再按工具要求返回结果。要支持压缩后恢复规则，还需识别该工具的压缩标记并读取其会话记录。
 
@@ -161,14 +165,19 @@ node src/install.mjs --doctor --repo "/path/to/shop-ui"
 
 ## 升级方式
 
+在原检出目录重新运行安装器才能注册压缩事件，无需先卸载。示例仅升级 Codex。使用其他宿主时将 `codex` 换成 `claude` 或 `antigravity`，需要全部三个宿主时再用 `all`。
+
 ```bash
 cd agent-coding-guardrails
-git pull
-node src/install.mjs --target all
+git pull --ff-only
+node src/install.mjs --target codex
+node src/install.mjs --doctor
 npm test
 ```
 
-> 升级不会覆盖你本地既有的 `config.json` 和自定义 `cards/*.md`。每次版本变化与可选同步条目见 [`CHANGELOG.md`](CHANGELOG.md)。
+升级保留已有 `config.json`、`profiles.d/`、定制卡片和其他 Hook。安装后保留检出目录，注册命令会从这里调用脚本。详见[更新日志](CHANGELOG.md)。
+
+`--doctor` 显示 `PARTIAL` 时按提示核对缺少的事件。`INSTALLED` 仅代表已注册。审核后，在已经注入过规则卡的会话里触发压缩，确认第一条续写请求包含一份完整卡片，再提问一次应无重复注入。
 
 ---
 

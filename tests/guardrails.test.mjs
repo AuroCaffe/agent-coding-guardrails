@@ -10,6 +10,7 @@ import {
   extractAbsolutePaths,
   extractReadRulePaths,
   loadConfig,
+  readTranscriptInfo,
   resolveStateDir,
   toPosixPath,
 } from '../src/core.mjs';
@@ -429,6 +430,93 @@ test('Compaction restores both regular and fallback cards once in a mixed sessio
   assert.equal(inject('continue'), '');
 });
 
+for (const [host, adapter, marker] of [
+  ['Codex', CODEX_INJECT, { type: 'compacted' }],
+  ['Claude Code', CLAUDE_ADAPTER, { type: 'system', subtype: 'compact_boundary' }],
+]) {
+  test(`${host}: restore active cards before continuation and consume a late transcript marker once`, (t) => {
+    const fx = createFixtureEnv();
+    t.after(fx.cleanup);
+    const log = path.join(fx.root, 'session.jsonl');
+    const event = (name, fields) => runAdapter(adapter, {
+      cwd: fx.root, session_id: 'native', hook_event_name: name, transcript_path: log, ...fields,
+    }, fx.env);
+    const start = (fields) => event('SessionStart', { source: 'compact', ...fields });
+    const prompt = (text) => event('UserPromptSubmit', { prompt: text });
+    assert.match(prompt('fix frontend'), /FE Guardrails Card/);
+    assert.match(prompt('fix backend'), /PHP Guardrails Card/);
+    for (const source of ['startup', 'resume', 'clear', undefined]) assert.equal(start({ source }), '');
+    assert.equal(start({ session_id: 'other' }), '');
+    assert.equal(start({ session_id: undefined }), '');
+    fs.writeFileSync(loadConfig(fx.configPath).profiles[0].cardPath, 'custom FE rule');
+    const restored = JSON.parse(start({ transcript_path: undefined })).hookSpecificOutput;
+    assert.equal(restored.hookEventName, 'SessionStart');
+    assert.match(restored.additionalContext, /custom FE rule/);
+    assert.match(restored.additionalContext, /PHP Guardrails Card/);
+    const row = JSON.stringify(marker) + '\n';
+    fs.writeFileSync(log, row);
+    assert.equal(prompt('continue'), '');
+
+    const read = host === 'Codex'
+      ? { payload: { type: 'function_call', name: 'exec_command', arguments: JSON.stringify({ cmd: 'cat ' + fx.feRuleFile }) } }
+      : { message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: fx.feRuleFile } }] } };
+    fs.appendFileSync(log, JSON.stringify(read) + '\n' + row);
+    const again = JSON.parse(start()).hookSpecificOutput.additionalContext;
+    assert.ok(again.includes(fx.feRuleFile));
+    assert.equal(again.match(/custom FE rule/g).length, 1);
+    assert.equal(prompt('continue'), '');
+    fs.appendFileSync(log, row);
+    assert.match(prompt('continue'), /Context compaction detected/);
+    assert.equal(prompt('continue'), '');
+  });
+
+  test(`${host}: compact keeps scope and restores only previously active profiles`, (t) => {
+    const fx = createFixtureEnv();
+    t.after(fx.cleanup);
+    const config = loadConfig(fx.configPath);
+    config.workspaceScopePattern = 'my-frontend-app|legacy-php-api';
+    fs.writeFileSync(fx.configPath, JSON.stringify(config));
+    const run = (fields) => runAdapter(adapter, { session_id: 'scope', ...fields }, fx.env);
+    run({ hook_event_name: 'UserPromptSubmit', cwd: fx.feRepo, prompt: 'fix frontend' });
+    const compact = { hook_event_name: 'SessionStart', source: 'compact' };
+    assert.equal(run({ ...compact, cwd: fx.root }), '');
+    const text = run({ ...compact, cwd: fx.phpRepo });
+    assert.match(text, /FE Guardrails Card/);
+    assert.doesNotMatch(text, /PHP Guardrails Card/);
+  });
+}
+
+test('Compaction markers on a 1 MiB block boundary are counted exactly once per event', (t) => {
+  const fx = createFixtureEnv();
+  t.after(fx.cleanup);
+  const log = path.join(fx.root, 'large.jsonl');
+  for (const [host, token] of [['codex', '"type":"compacted"'], ['claude', '"subtype":"compact_boundary"'], ['antigravity', '"type":"CHECKPOINT"']]) {
+    for (const offset of [-2, 0, 4]) {
+      const prefix = ' '.repeat(1024 * 1024 - token.length - 1 + offset);
+      fs.writeFileSync(log, prefix + '{' + token + '}\n{' + token + '}\n');
+      assert.equal(readTranscriptInfo(log, host).compactedCount, 2, host);
+    }
+  }
+});
+
+test('Antigravity: restore once on advisory and rotated checkpoints without activating the cwd profile', (t) => {
+  const fx = createFixtureEnv();
+  t.after(fx.cleanup);
+  const log = path.join(fx.homeDir, 'steps.jsonl');
+  const invoke = (cwd, lastUserInput) => JSON.parse(runAdapter(AGY_ADAPTER, {
+    hookEventName: 'PreInvocation', conversationId: 'restore', transcriptPath: '~/steps.jsonl', cwd, lastUserInput,
+  }, fx.env));
+  assert.ok(invoke(fx.phpRepo, 'fix backend').injectSteps);
+  for (const step_index of [20, 50]) {
+    fs.writeFileSync(log, JSON.stringify({ step_index, type: 'CHECKPOINT', created_at: String(step_index) }) + '\n');
+    const restored = invoke(fx.feRepo, 'what do you think?').injectSteps[0].systemMessage.systemMessage;
+    assert.match(restored, /PHP Guardrails Card/);
+    assert.doesNotMatch(restored, /FE Guardrails Card/);
+    assert.deepEqual(invoke(fx.feRepo), {});
+  }
+  assert.ok(invoke(fx.feRepo, 'fix frontend').injectSteps);
+});
+
 test('Codex inject: initial injection, deduplication, and compaction re-injection with rule index', () => {
   const fx = createFixtureEnv();
   try {
@@ -819,6 +907,95 @@ test('Installer: idempotent merge preserves existing hooks and cleanly uninstall
   }
 });
 
+test('Upgrade registers compact without replacing custom profiles, cards, hooks or plugin metadata', (t) => {
+  const fx = createFixtureEnv();
+  t.after(fx.cleanup);
+  const configDir = path.dirname(fx.configPath);
+  const files = [
+    fx.configPath, path.join(configDir, 'cards', 'general.md'), path.join(configDir, 'profiles.d', 'team.json'),
+  ];
+  fs.mkdirSync(path.dirname(files[2]));
+  fs.writeFileSync(files[1], '# Custom preset\n');
+  fs.writeFileSync(files[2], '{"id":"team","cardPath":"cards/general.md","repoPathPattern":"team-repo"}\n');
+  const original = files.map((file) => fs.readFileSync(file));
+  const install = (...args) => execFileSync(NODE, [INSTALLER, '--home', fx.homeDir, ...args], { encoding: 'utf8', env: { ...process.env, ...fx.env } });
+  const codex = path.join(fx.homeDir, '.codex', 'hooks.json');
+  const claude = path.join(fx.homeDir, '.claude', 'settings.json');
+  const plugin = path.join(fx.homeDir, '.gemini', 'config', 'plugins', 'agent-coding-guardrails');
+  const ag = path.join(plugin, 'hooks.json');
+  const manifest = path.join(plugin, 'plugin.json');
+  const read = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const custom = { type: 'command', command: 'node /other/src/adapters/codex-inject.mjs' };
+  const keep = { type: 'command', command: 'echo user-hook' };
+  const group = { matcher: '^compact$', hooks: [keep], description: 'my session hooks' };
+  const managed = (file) => ({ type: 'command', command: `node /old/agent-coding-guardrails/src/adapters/${file}.mjs` });
+  const key = 'agent-coding-guardrails';
+  for (const file of [codex, claude, ag]) fs.mkdirSync(path.dirname(file), { recursive: true });
+  for (const file of [codex, claude]) {
+    const inject = { ...managed(file === codex ? 'codex-inject' : 'claude-code'), timeout: 42 };
+    const stop = managed(file === codex ? 'codex-stop' : 'claude-code');
+    fs.writeFileSync(file, JSON.stringify({ untouched: 7, hooks: {
+      SessionStart: [group], UserPromptSubmit: [{ hooks: [inject, custom, keep] }], Stop: [{ hooks: [keep, stop] }],
+    } }));
+  }
+  fs.writeFileSync(ag, JSON.stringify({ other: { Stop: [keep] }, [key]: { PreInvocation: [keep, managed('antigravity')], Stop: [keep] } }));
+  fs.writeFileSync(manifest, JSON.stringify({ name: key, version: '0.1.3', displayName: 'My plugin', extra: true }));
+  fs.writeFileSync(path.join(plugin, 'mine.md'), 'my rules');
+  assert.match(install('--doctor'), /SessionStart.*compact/);
+  install('--target', 'all');
+  const upgraded = [codex, claude, ag, manifest].map(read);
+  install('--target', 'all');
+  assert.deepEqual([codex, claude, ag, manifest].map(read), upgraded);
+  assert.deepEqual(files.map((file) => fs.readFileSync(file)), original);
+  for (const file of [codex, claude]) {
+    const { hooks, untouched } = read(file);
+    assert.equal(untouched, 7);
+    assert.deepEqual(hooks.SessionStart[0], group);
+    assert.equal(hooks.SessionStart.length, 2);
+    assert.equal(hooks.SessionStart[1].matcher, '^compact$');
+    const prompt = hooks.UserPromptSubmit[0].hooks[0];
+    assert.equal(prompt.timeout, 42);
+    assert.equal(hooks.SessionStart[1].hooks[0].command, prompt.command);
+    assert.deepEqual(hooks.UserPromptSubmit[0].hooks.slice(1), [custom, keep]);
+    assert.equal(hooks.UserPromptSubmit.flatMap(g => g.hooks).length, 3);
+  }
+  assert.equal(read(ag)[key].PreInvocation.length, 2);
+  assert.equal(read(manifest).displayName, 'My plugin');
+  assert.equal(read(manifest).extra, true);
+  assert.equal(read(manifest).version, read(path.join(REPO_ROOT, 'package.json')).version);
+  const backups = path.join(configDir, 'backups', 'antigravity');
+  const priorManifest = fs.readdirSync(backups).find((name) => name.startsWith('plugin.json.bak.'));
+  assert.equal(read(path.join(backups, priorManifest)).version, '0.1.3');
+  assert.match(install('--doctor'), /Codex hooks: INSTALLED/);
+  install('--target', 'all', '--uninstall');
+  for (const file of [codex, claude]) {
+    assert.deepEqual(read(file).hooks, {
+      SessionStart: [group], UserPromptSubmit: [{ hooks: [custom, keep] }], Stop: [{ hooks: [keep] }],
+    });
+  }
+  assert.deepEqual(read(ag), { other: { Stop: [keep] }, [key]: { PreInvocation: [keep], Stop: [keep] } });
+  assert.equal(fs.readFileSync(path.join(plugin, 'mine.md'), 'utf8'), 'my rules');
+  assert.deepEqual(files.map((file) => fs.readFileSync(file)), original);
+});
+
+test('Doctor reports missing Stop, ignores unrelated SessionStart sources and never changes invalid settings', (t) => {
+  const fx = createFixtureEnv();
+  t.after(fx.cleanup);
+  const file = path.join(fx.homeDir, '.codex', 'hooks.json');
+  const claude = path.join(fx.homeDir, '.claude', 'settings.json');
+  const run = (...args) => execFileSync(NODE, [INSTALLER, '--home', fx.homeDir, ...args], { encoding: 'utf8' });
+  run('--target', 'all');
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  data.hooks.SessionStart[0].matcher = 'startup';
+  delete data.hooks.Stop;
+  fs.writeFileSync(file, JSON.stringify(data));
+  fs.writeFileSync(claude, '{invalid');
+  const result = run('--doctor');
+  assert.match(result, /Codex hooks: PARTIAL .*SessionStart .*Stop/);
+  assert.match(result, /Claude Code hooks: INVALID/);
+  assert.equal(fs.readFileSync(claude, 'utf8'), '{invalid');
+});
+
 test('Windows path compatibility: drive letters, JSON-escaped backslashes, 8.3 short paths (~), and rule extraction', () => {
   // expandHome supports both ~/ and ~\
   assert.equal(expandHome('~\\cards\\fe.md', '/fake/home'), path.join('/fake/home', 'cards\\fe.md'));
@@ -951,6 +1128,8 @@ test('Installer win32 mode: double-quoted commands, backslash deduplication, and
     assert.equal(merged.hooks.UserPromptSubmit.length, 2, 'Should deduplicate old Windows backslash managed hook');
     const cmd = merged.hooks.UserPromptSubmit[1].hooks[0].command;
     assert.ok(cmd.startsWith('"C:\\Program Files\\nodejs\\node.exe" "'), 'Windows command must use double quotes for cmd /c');
+    assert.equal(merged.hooks.SessionStart[0].matcher, '^compact$');
+    assert.equal(merged.hooks.SessionStart[0].hooks[0].command, cmd);
 
     const agyHooks = JSON.parse(
       fs.readFileSync(path.join(tmpHome, '.gemini', 'config', 'plugins', 'agent-coding-guardrails', 'hooks.json'), 'utf8')
@@ -964,6 +1143,7 @@ test('Installer win32 mode: double-quoted commands, backslash deduplication, and
     const afterUninstall = JSON.parse(fs.readFileSync(codexHooks, 'utf8'));
     assert.equal(afterUninstall.hooks.UserPromptSubmit.length, 1);
     assert.equal(afterUninstall.hooks.UserPromptSubmit[0].hooks[0].command, 'echo keep-user-hook');
+    assert.equal(afterUninstall.hooks.SessionStart, undefined);
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }

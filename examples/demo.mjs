@@ -29,10 +29,11 @@ try {
   fs.writeFileSync(transcriptPath, JSON.stringify(read) + '\n');
   evaluateInject({ ...session, prompt: 'Fix the frontend user label' });
   fs.appendFileSync(transcriptPath, '{"type":"compacted"}\n');
-  const restored = evaluateInject({ ...session, prompt: 'Continue' });
+  const restored = evaluateInject({ ...session, nativeCompact: true });
   assert.ok(restored.isCompactedReinject);
   assert.match(restored.injectedText, /Never introduce `as any`/);
-  console.log('[RESTORED] After compaction and "Continue"');
+  assert.equal(evaluateInject({ ...session, prompt: 'Continue' }).injectedText, '');
+  console.log('[RESTORED] After compaction, before the next user prompt');
   console.log(restored.injectedText.split('\n').filter((line) => /as any|typescript\.md/.test(line)).join('\n'));
 
   function stageLabel(expression) {

@@ -84,13 +84,16 @@ function readJsonSafe(filePath, fallback) {
   return JSON.parse(fs.readFileSync(filePath, 'utf8'));
 }
 
-function backupAndWriteJson(filePath, data) {
+function backupAndWriteJson(filePath, data, backupDir = path.dirname(filePath)) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const text = JSON.stringify(data, null, 2) + '\n';
   if (fs.existsSync(filePath)) {
-    const backup = `${filePath}.bak.${Date.now()}`;
+    if (fs.readFileSync(filePath, 'utf8') === text) return;
+    fs.mkdirSync(backupDir, { recursive: true });
+    const backup = path.join(backupDir, `${path.basename(filePath)}.bak.${Date.now()}`);
     fs.copyFileSync(filePath, backup);
   }
-  fs.writeFileSync(filePath, JSON.stringify(data, null, 2) + '\n');
+  fs.writeFileSync(filePath, text);
 }
 
 function ensureUserConfig(homeDir) {
@@ -117,146 +120,145 @@ function ensureUserConfig(homeDir) {
   return configFile;
 }
 
-const MANAGED_ADAPTER_RE =
-  /(?:^|\/)src\/adapters\/(?:codex-inject|codex-stop|antigravity|claude-code)\.mjs(?:$|["'\s])/i;
-
-function isManagedCommand(cmd) {
-  if (typeof cmd !== 'string') return false;
-  const normalized = toPosixPath(cmd);
-  return (
-    normalized.toLowerCase().includes('agent-coding-guardrails/src/adapters/') ||
-    MANAGED_ADAPTER_RE.test(normalized)
-  );
+function isManagedCommand(command, adapter) {
+  if (typeof command !== 'string') return false;
+  // Match the adapter argument, not another project's script with the same filename.
+  const args = command.trim().match(/^(?:"[^"]+"|'(?:[^']|'\\'')+'|(?:\S*[\\/])?node(?:\.exe)?)\s+(.+)$/i);
+  if (!args) return false;
+  const file = toPosixPath(args[1].replace(/^(['"])(.*)\1$/, '$2').replaceAll("'\\''", "'"));
+  const suffix = `/src/adapters/${adapter}.mjs`;
+  return file === toPosixPath(REPO_ROOT) + suffix || file.endsWith('/agent-coding-guardrails' + suffix);
 }
 
-function mergeArrayHookEvent(eventList, newEntry) {
-  const cleaned = (Array.isArray(eventList) ? eventList : []).filter((group) => {
-    const hooks = Array.isArray(group?.hooks) ? group.hooks : [];
-    return !hooks.some((h) => isManagedCommand(h?.command) || isManagedCommand(h?.commandWindows));
-  });
-  cleaned.push(newEntry);
-  return cleaned;
+function managedFields(hook, adapter) {
+  return ['command', 'commandWindows'].filter((field) => isManagedCommand(hook?.[field], adapter));
 }
 
-function stripArrayHookEvent(eventList) {
-  return (Array.isArray(eventList) ? eventList : []).filter((group) => {
-    const hooks = Array.isArray(group?.hooks) ? group.hooks : [];
-    return !hooks.some((h) => isManagedCommand(h?.command) || isManagedCommand(h?.commandWindows));
-  });
-}
-
-function installCodex(homeDir, nodeBin, platform, uninstall) {
-  const hooksFile = path.join(homeDir, '.codex', 'hooks.json');
-  if (uninstall) {
-    if (!fs.existsSync(hooksFile)) {
-      console.log('[codex] hooks.json not found, nothing to remove.');
-      return;
+// Keep existing positions (including Codex trust keys) and only remove our own commands.
+function updateHookEvent(events, event, adapter, replacement) {
+  const flat = adapter === 'antigravity';
+  const matcher = event === 'SessionStart' ? '^compact$' : undefined;
+  const groups = flat ? [{ hooks: events[event] || [] }] : events[event] || [];
+  let installed = false;
+  const updated = [];
+  for (const group of groups) {
+    if (!group.hooks?.length || (matcher && group.matcher !== matcher && group.matcher !== 'compact')) {
+      updated.push(group);
+      continue;
     }
-    const data = readJsonSafe(hooksFile, { hooks: {} });
-    data.hooks = data.hooks || {};
-    if (data.hooks.UserPromptSubmit) data.hooks.UserPromptSubmit = stripArrayHookEvent(data.hooks.UserPromptSubmit);
-    if (data.hooks.Stop) data.hooks.Stop = stripArrayHookEvent(data.hooks.Stop);
-    backupAndWriteJson(hooksFile, data);
-    console.log(`[codex] Removed agent-coding-guardrails hooks from ${hooksFile}`);
-    return;
+    const hooks = [];
+    for (const hook of group.hooks) {
+      const fields = managedFields(hook, adapter);
+      if (!fields.length) {
+        hooks.push(hook);
+      } else if (replacement && !installed) {
+        const updatedHook = { ...hook };
+        for (const field of fields) updatedHook[field] = replacement.command;
+        hooks.push(updatedHook);
+        installed = true;
+      } else {
+        const remaining = { ...hook };
+        for (const field of fields) delete remaining[field];
+        if (remaining.command || remaining.commandWindows) hooks.push(remaining);
+      }
+    }
+    if (hooks.length) updated.push({ ...group, hooks });
   }
+  if (replacement && !installed) updated.push({ matcher, hooks: [replacement] });
+  const result = flat ? updated.flatMap((g) => g.hooks) : updated;
+  if (result.length) events[event] = result;
+  else delete events[event];
+}
 
-  const injectScript = path.join(REPO_ROOT, 'src', 'adapters', 'codex-inject.mjs');
-  const stopScript = path.join(REPO_ROOT, 'src', 'adapters', 'codex-stop.mjs');
-  const data = readJsonSafe(hooksFile, { hooks: {} });
-  data.hooks = data.hooks || {};
-
-  data.hooks.UserPromptSubmit = mergeArrayHookEvent(data.hooks.UserPromptSubmit, {
-    hooks: [
-      {
-        type: 'command',
-        command: buildHookCommand(nodeBin, injectScript, platform),
-        timeout: 10,
-        statusMessage: 'Injecting coding guardrails card on demand',
-      },
-    ],
-  });
-
-  data.hooks.Stop = mergeArrayHookEvent(data.hooks.Stop, {
-    hooks: [
-      {
-        type: 'command',
-        command: buildHookCommand(nodeBin, stopScript, platform),
-        timeout: 10,
-        statusMessage: 'Checking coding guardrails on modified diff',
-      },
-    ],
-  });
-
-  backupAndWriteJson(hooksFile, data);
-  console.log(`[codex] Registered UserPromptSubmit + Stop hooks in ${hooksFile}`);
+function installSessionHooks(host, homeDir, nodeBin, platform, uninstall) {
+  const codex = host === 'codex';
+  const file = codex ? path.join(homeDir, '.codex', 'hooks.json') : path.join(homeDir, '.claude', 'settings.json');
+  if (uninstall && !fs.existsSync(file)) return;
+  const data = readJsonSafe(file, {});
+  data.hooks ||= {};
+  for (const event of ['UserPromptSubmit', 'Stop', 'SessionStart']) {
+    const adapter = codex ? (event === 'Stop' ? 'codex-stop' : 'codex-inject') : 'claude-code';
+    const script = path.join(REPO_ROOT, 'src', 'adapters', adapter + '.mjs');
+    const hook = { type: 'command', command: buildHookCommand(nodeBin, script, platform), timeout: 10 };
+    if (codex) {
+      hook.statusMessage = {
+        UserPromptSubmit: 'Injecting coding guardrails card on demand',
+        Stop: 'Checking coding guardrails on modified diff',
+        SessionStart: 'Restoring coding guardrails after compaction',
+      }[event];
+      if (event === 'SessionStart') hook.additionalContextLimit = 5000;
+    }
+    updateHookEvent(data.hooks, event, adapter, uninstall ? null : hook);
+  }
+  backupAndWriteJson(file, data);
+  console.log(`[${host}] ${uninstall ? 'Removed' : 'Registered'} UserPromptSubmit + SessionStart (compact) + Stop in ${file}`);
+  if (codex && !uninstall) console.log('[codex] Review new or changed hooks in /hooks before use.');
 }
 
 function installAntigravity(homeDir, nodeBin, platform, uninstall) {
-  const pluginDir = path.join(homeDir, '.gemini', 'config', 'plugins', 'agent-coding-guardrails');
-  if (uninstall) {
-    if (fs.existsSync(pluginDir)) {
-      fs.rmSync(pluginDir, { recursive: true, force: true });
-      console.log(`[antigravity] Removed plugin directory ${pluginDir}`);
-    } else {
-      console.log('[antigravity] Plugin directory not found, nothing to remove.');
-    }
-    return;
-  }
-
-  const adapterScript = path.join(REPO_ROOT, 'src', 'adapters', 'antigravity.mjs');
-  fs.mkdirSync(pluginDir, { recursive: true });
-
-  const pluginJson = {
-    name: 'agent-coding-guardrails',
+  const name = 'agent-coding-guardrails';
+  const pluginDir = path.join(homeDir, '.gemini', 'config', 'plugins', name);
+  const manifestFile = path.join(pluginDir, 'plugin.json');
+  const hooksFile = path.join(pluginDir, 'hooks.json');
+  const backupDir = path.join(homeDir, '.config', name, 'backups', 'antigravity');
+  if (uninstall && !fs.existsSync(hooksFile)) return;
+  const manifest = readJsonSafe(manifestFile, {});
+  const hooks = readJsonSafe(hooksFile, {});
+  const defaults = {
+    name,
     displayName: 'Agent Coding Guardrails',
-    version: '0.1.3',
     description:
       'On-demand coding guardrail cards, compaction-aware re-injection with read-rule index, and stop-time deterministic diff checks.',
   };
 
-  const cmd = buildHookCommand(nodeBin, adapterScript, platform);
-  const hooksJson = {
-    'agent-coding-guardrails': {
-      PreInvocation: [{ type: 'command', command: cmd, timeout: 10 }],
-      Stop: [{ type: 'command', command: cmd, timeout: 10 }],
-    },
-  };
+  const script = path.join(REPO_ROOT, 'src', 'adapters', 'antigravity.mjs');
+  const hook = { type: 'command', command: buildHookCommand(nodeBin, script, platform), timeout: 10 };
+  const events = hooks[name] || {};
+  for (const event of ['PreInvocation', 'Stop']) {
+    updateHookEvent(events, event, 'antigravity', uninstall ? null : hook);
+  }
+  if (Object.keys(events).length) hooks[name] = events;
+  else delete hooks[name];
 
-  fs.writeFileSync(path.join(pluginDir, 'plugin.json'), JSON.stringify(pluginJson, null, 2) + '\n');
-  fs.writeFileSync(path.join(pluginDir, 'hooks.json'), JSON.stringify(hooksJson, null, 2) + '\n');
-  console.log(`[antigravity] Installed native plugin in ${pluginDir}`);
+  if (!uninstall) {
+    const { version } = readJsonSafe(path.join(REPO_ROOT, 'package.json'));
+    backupAndWriteJson(manifestFile, { ...defaults, ...manifest, version }, backupDir);
+  }
+  if (Object.keys(hooks).length) {
+    backupAndWriteJson(hooksFile, hooks, backupDir);
+  } else {
+    fs.unlinkSync(hooksFile);
+    const customized = Object.entries(manifest).some(([key, value]) => key !== 'version' && defaults[key] !== value);
+    if (fs.existsSync(manifestFile) && !customized) fs.unlinkSync(manifestFile);
+    if (!fs.readdirSync(pluginDir).length) fs.rmdirSync(pluginDir);
+  }
+  console.log(`[antigravity] ${uninstall ? 'Removed' : 'Installed'} guardrail hooks in ${pluginDir}`);
 }
 
-function installClaude(homeDir, nodeBin, platform, uninstall) {
-  const settingsFile = path.join(homeDir, '.claude', 'settings.json');
-  if (uninstall) {
-    if (!fs.existsSync(settingsFile)) {
-      console.log('[claude] settings.json not found, nothing to remove.');
-      return;
-    }
-    const data = readJsonSafe(settingsFile, {});
-    if (data.hooks?.UserPromptSubmit) data.hooks.UserPromptSubmit = stripArrayHookEvent(data.hooks.UserPromptSubmit);
-    if (data.hooks?.Stop) data.hooks.Stop = stripArrayHookEvent(data.hooks.Stop);
-    backupAndWriteJson(settingsFile, data);
-    console.log(`[claude] Removed agent-coding-guardrails hooks from ${settingsFile}`);
+function reportHooks(label, file, key, expected) {
+  let groups;
+  try {
+    groups = readJsonSafe(file, {})[key];
+  } catch (err) {
+    console.log(`${label}: INVALID (${err.name} in ${file})`);
     return;
   }
-
-  const adapterScript = path.join(REPO_ROOT, 'src', 'adapters', 'claude-code.mjs');
-  const data = readJsonSafe(settingsFile, {});
-  data.hooks = data.hooks || {};
-
-  const cmd = buildHookCommand(nodeBin, adapterScript, platform);
-  data.hooks.UserPromptSubmit = mergeArrayHookEvent(data.hooks.UserPromptSubmit, {
-    hooks: [{ type: 'command', command: cmd, timeout: 10 }],
-  });
-  data.hooks.Stop = mergeArrayHookEvent(data.hooks.Stop, {
-    hooks: [{ type: 'command', command: cmd, timeout: 10 }],
-  });
-
-  backupAndWriteJson(settingsFile, data);
-  console.log(`[claude] Registered UserPromptSubmit + Stop hooks in ${settingsFile}`);
+  const missing = [];
+  for (const [event, adapter] of Object.entries(expected)) {
+    const entries = groups?.[event] || [];
+    if (!Array.isArray(entries)) {
+      console.log(`${label}: INVALID (expected an array for ${event})`);
+      return;
+    }
+    const handlers = adapter === 'antigravity' ? entries : entries
+      .filter((g) => event !== 'SessionStart' || ['compact', '^compact$'].includes(g?.matcher))
+      .flatMap((g) => g?.hooks);
+    if (!handlers.some((h) => managedFields(h, adapter).length)) {
+      missing.push(event === 'SessionStart' ? 'SessionStart (compact)' : event);
+    }
+  }
+  const status = !missing.length ? 'INSTALLED' : missing.length === Object.keys(expected).length ? 'NOT INSTALLED' : 'PARTIAL';
+  console.log(`${label}: ${status}${status === 'PARTIAL' ? ` (missing: ${missing.join(', ')})` : ''}`);
 }
 
 function runDoctor(homeDir, repo) {
@@ -285,16 +287,17 @@ function runDoctor(homeDir, repo) {
     }
   }
 
-  const codexFile = path.join(homeDir, '.codex', 'hooks.json');
-  const codexRegistered = fs.existsSync(codexFile) && fs.readFileSync(codexFile, 'utf8').includes('codex-inject.mjs');
-  console.log(`Codex hooks: ${codexRegistered ? 'INSTALLED' : 'NOT INSTALLED'}`);
-
+  reportHooks('Codex hooks', path.join(homeDir, '.codex', 'hooks.json'), 'hooks', {
+    UserPromptSubmit: 'codex-inject', SessionStart: 'codex-inject', Stop: 'codex-stop',
+  });
   const agyFile = path.join(homeDir, '.gemini', 'config', 'plugins', 'agent-coding-guardrails', 'hooks.json');
-  console.log(`Antigravity plugin: ${fs.existsSync(agyFile) ? 'INSTALLED' : 'NOT INSTALLED'}`);
-
-  const claudeFile = path.join(homeDir, '.claude', 'settings.json');
-  const claudeRegistered = fs.existsSync(claudeFile) && fs.readFileSync(claudeFile, 'utf8').includes('claude-code.mjs');
-  console.log(`Claude Code hooks: ${claudeRegistered ? 'INSTALLED' : 'NOT INSTALLED'}`);
+  reportHooks('Antigravity plugin', agyFile, 'agent-coding-guardrails', {
+    PreInvocation: 'antigravity', Stop: 'antigravity',
+  });
+  reportHooks('Claude Code hooks', path.join(homeDir, '.claude', 'settings.json'), 'hooks', {
+    UserPromptSubmit: 'claude-code', SessionStart: 'claude-code', Stop: 'claude-code',
+  });
+  console.log('Registration only. Check trust and runtime delivery in your host.');
 
   if (repo) {
     if (!profiles) {
@@ -361,9 +364,8 @@ function main() {
   }
 
   for (const t of targets) {
-    if (t === 'codex') installCodex(args.home, args.nodeBin, args.platform, args.uninstall);
     if (t === 'antigravity') installAntigravity(args.home, args.nodeBin, args.platform, args.uninstall);
-    if (t === 'claude') installClaude(args.home, args.nodeBin, args.platform, args.uninstall);
+    else installSessionHooks(t, args.home, args.nodeBin, args.platform, args.uninstall);
   }
   if (!args.uninstall) {
     console.log('Diff checks require a matching Stop profile. Verify your project with:');

@@ -5,13 +5,16 @@ function main() {
   const raw = readStdinSync();
   if (!raw.trim()) return;
   const input = JSON.parse(raw);
-  if (input.hook_event_name && input.hook_event_name !== 'UserPromptSubmit') return;
+  const eventName = input.hook_event_name || 'UserPromptSubmit';
+  const nativeCompact = eventName === 'SessionStart' && input.source === 'compact';
+  if (eventName !== 'UserPromptSubmit' && !(nativeCompact && input.session_id)) return;
 
   const config = loadConfig();
   if (!config) return;
 
   const { injectedText } = evaluateInject({
     host: 'codex',
+    nativeCompact,
     sessionId: input.session_id,
     cwd: typeof input.cwd === 'string' ? input.cwd : '',
     prompt: typeof input.prompt === 'string' ? input.prompt : '',
@@ -23,7 +26,7 @@ function main() {
   process.stdout.write(
     JSON.stringify({
       hookSpecificOutput: {
-        hookEventName: 'UserPromptSubmit',
+        hookEventName: eventName,
         additionalContext: injectedText,
       },
     })

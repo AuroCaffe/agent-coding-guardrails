@@ -1,6 +1,6 @@
 {
   "name": "agent-coding-guardrails",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Share project rules across AI coding assistants. Load rules by repository, restore them after context compaction and check Git diffs before the agent finishes. Built-in adapters for Codex, Claude Code and Antigravity.",
   "type": "module",
   "license": "MIT",
