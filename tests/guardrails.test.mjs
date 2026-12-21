@@ -470,6 +470,40 @@ for (const [host, adapter, marker] of [
     assert.equal(prompt('continue'), '');
   });
 
+  test(`${host}: queued compactions restore once and keep the next marker-only fallback`, (t) => {
+    const fx = createFixtureEnv();
+    t.after(fx.cleanup);
+    const log = path.join(fx.root, 'session.jsonl');
+    const run = (fields) => runAdapter(adapter, {
+      cwd: fx.root, session_id: 'queued', transcript_path: log, ...fields,
+    }, fx.env);
+    const compact = () => run({ hook_event_name: 'SessionStart', source: 'compact' });
+    const prompt = (text) => run({ hook_event_name: 'UserPromptSubmit', prompt: text });
+    const row = JSON.stringify(marker) + '\n';
+    assert.match(prompt('fix frontend'), /FE Guardrails Card/);
+
+    for (const count of [2, 3]) {
+      // The first hook already sees all markers for the pending continuation.
+      fs.appendFileSync(log, row.repeat(count));
+      assert.match(compact(), /FE Guardrails Card/);
+      for (let i = 1; i < count; i++) assert.equal(compact(), '');
+      assert.equal(prompt('continue'), '');
+
+      // Advancing the count for a duplicate would mask this marker.
+      fs.appendFileSync(log, row);
+      assert.match(prompt('continue'), /FE Guardrails Card/);
+      assert.equal(prompt('continue'), '');
+    }
+
+    // A prompt ends a partial batch, even when it matches no profile.
+    fs.appendFileSync(log, row.repeat(2));
+    assert.match(compact(), /FE Guardrails Card/);
+    assert.equal(prompt('continue'), '');
+    assert.match(compact(), /FE Guardrails Card/);
+    fs.appendFileSync(log, row);
+    assert.equal(prompt('continue'), '');
+  });
+
   test(`${host}: compact keeps scope and restores only previously active profiles`, (t) => {
     const fx = createFixtureEnv();
     t.after(fx.cleanup);
@@ -507,8 +541,12 @@ test('Antigravity: restore once on advisory and rotated checkpoints without acti
     hookEventName: 'PreInvocation', conversationId: 'restore', transcriptPath: '~/steps.jsonl', cwd, lastUserInput,
   }, fx.env));
   assert.ok(invoke(fx.phpRepo, 'fix backend').injectSteps);
-  for (const step_index of [20, 50]) {
-    fs.writeFileSync(log, JSON.stringify({ step_index, type: 'CHECKPOINT', created_at: String(step_index) }) + '\n');
+  // Check a batch first, then rotated transcripts with the same number of checkpoints.
+  for (const steps of [[5, 10], [20], [50]]) {
+    const rows = steps.map((step_index) =>
+      JSON.stringify({ step_index, type: 'CHECKPOINT', created_at: String(step_index) })
+    );
+    fs.writeFileSync(log, rows.join('\n') + '\n');
     const restored = invoke(fx.feRepo, 'what do you think?').injectSteps[0].systemMessage.systemMessage;
     assert.match(restored, /PHP Guardrails Card/);
     assert.doesNotMatch(restored, /FE Guardrails Card/);

@@ -553,6 +553,18 @@ export function evaluateInject({
 
   const { compactedCount, checkpointId, toolTailText, editTailText, commits } = readTranscriptInfo(transcriptPath, host);
   const hadSeenAny = Object.values(state.everSeen).some(Boolean);
+  // A host can deliver multiple pending compact events before one continuation.
+  // Only collapse events already covered by a jump in the transcript count.
+  // A new prompt ends that batch even if it does not match any card.
+  if (Number.isSafeInteger(rawState.queuedCompacts) && rawState.queuedCompacts > 0) {
+    const covered = nativeCompact && compactedCount > 0 && compactedCount === state.compactedCount;
+    if (!nativeCompact || covered) {
+      if (covered && rawState.queuedCompacts > 1) rawState.queuedCompacts--;
+      else delete rawState.queuedCompacts;
+      saveJson(stateFile, rawState);
+      if (covered) return { injectedText: '', matchedProfileIds: [], isCompactedReinject: false };
+    }
+  }
   // A rotated Antigravity transcript can contain the same number of checkpoints.
   const newMarker = checkpointId && rawState.checkpointId
     ? checkpointId !== rawState.checkpointId
@@ -668,6 +680,9 @@ export function evaluateInject({
     if (notice) sections.push(notice);
   }
 
+  if (nativeCompact && sections.length && compactedCount > state.compactedCount + 1) {
+    state.queuedCompacts = compactedCount - state.compactedCount - 1;
+  }
   // SessionStart can arrive before the marker is flushed. Consume it ahead of the prompt fallback.
   state.compactedCount = checkpointId ? compactedCount : Math.max(state.compactedCount + Number(nativeCompact), compactedCount);
   state.checkpointId = checkpointId || rawState.checkpointId;
