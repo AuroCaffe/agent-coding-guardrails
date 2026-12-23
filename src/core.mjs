@@ -9,7 +9,8 @@ export const DEFAULT_CONFIG_PATH = path.join(DEFAULT_CONFIG_DIR, 'config.json');
 export const DEFAULT_STATE_DIR = path.join(DEFAULT_CONFIG_DIR, 'state');
 
 const DEFAULT_CODING_INTENT_RE =
-  /(写代码|改代码|修改|修复|实现|重构|开发|提交|commit|\bmr\b|\bpr\b|\bbug\b|\bfix\b|\bfeat\b|lint|typecheck|单测|测试|review|refactor|implement|patch)/i;
+  /(写代码|改代码|修改|修复|实现|重构|开发|提交|commit|审查|评审|检视|\bdiff\b|\bmr\b|\bpr\b|\bbug\b|\bfix\b|\bfeat\b|lint|typecheck|单测|测试|review|refactor|implement|patch)/i;
+const REVIEW_INTENT_RE = /(审查|评审|检视|\breview\b|\bmr\b|\bpr\b|\bdiff\b)/i;
 const DEFAULT_ADVISORY_ONLY_RE = /(建议吗|怎么样|有没有冲突|what do you think|should we|explain only)/i;
 const DEFAULT_NON_CODE_TARGET_RE = /(hooks\.json|AGENTS\.md|CLAUDE\.md|GEMINI\.md|guardrails\.config)/i;
 
@@ -654,9 +655,12 @@ export function evaluateInject({
 
   const sections = [...missingWarnings];
   const hostTag = host === 'antigravity' ? 'Antigravity' : host === 'claude' ? 'Claude Code' : 'Codex';
+  const reviewReminder = !nativeCompact && REVIEW_INTENT_RE.test(prompt)
+    ? '; for this code review, end with the mandatory 4-point verdict (scope / no speculative fallbacks / reuse / local conventions)'
+    : '';
   const reasonTag = isCompactedReinject
-    ? '(Context compaction detected — guardrails card re-injected; after code edits, end your reply with `rules_loaded: <actual cards/rules read>`)'
-    : '(Coding context detected — guardrails card auto-injected; after code edits, end your reply with `rules_loaded: <actual cards/rules read>`)';
+    ? `(Context compaction detected — guardrails card re-injected; after code edits, end your reply with \`rules_loaded: <actual cards/rules read>\`${reviewReminder})`
+    : `(Coding context detected — guardrails card auto-injected; after code edits, end your reply with \`rules_loaded: <actual cards/rules read>\`${reviewReminder})`;
 
   for (const profile of matchedProfiles) {
     state.everSeen[profile.id] = true;

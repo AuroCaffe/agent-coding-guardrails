@@ -1,7 +1,7 @@
 {
   "version": 1,
   "workspaceScopePattern": "",
-  "codingIntentPattern": "(写代码|改代码|修改|修复|实现|重构|开发|提交|commit|\\bmr\\b|\\bpr\\b|\\bbug\\b|\\bfix\\b|\\bfeat\\b|lint|typecheck|单测|测试|review|refactor|implement|patch)",
+  "codingIntentPattern": "(写代码|改代码|修改|修复|实现|重构|开发|提交|commit|审查|评审|检视|\\bdiff\\b|\\bmr\\b|\\bpr\\b|\\bbug\\b|\\bfix\\b|\\bfeat\\b|lint|typecheck|单测|测试|review|refactor|implement|patch)",
   "advisoryOnlyPattern": "(建议吗|怎么样|有没有冲突|what do you think|should we|explain only)",
   "nonCodeTargetPattern": "(hooks\\.json|AGENTS\\.md|CLAUDE\\.md|GEMINI\\.md|guardrails\\.config)",
   "maxRuleIndexItems": 8,

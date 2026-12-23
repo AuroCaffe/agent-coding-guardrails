@@ -1240,3 +1240,46 @@ test('globalStopChecks & includeComments: catches secrets, .env, conflict marker
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('Review intent (including Chinese 审查/评审/diff) triggers injection with 4-point verdict reminder while regular coding prompts stay quiet', (t) => {
+  const fx = createFixtureEnv();
+  t.after(fx.cleanup);
+
+  // Chinese review prompt in Antigravity should pass intent gate and carry 4-point verdict reminder
+  const reviewOut = JSON.parse(
+    runAdapter(
+      AGY_ADAPTER,
+      {
+        hookEventName: 'PreInvocation',
+        conversationId: 'review-zh-1',
+        cwd: fx.feRepo,
+        workspacePaths: [fx.feRepo],
+        lastUserInput: '帮我审查一下前端改动',
+        transcriptPath: '',
+      },
+      fx.env
+    )
+  );
+  const reviewMsg = reviewOut.injectSteps?.[0]?.systemMessage?.systemMessage || '';
+  assert.ok(reviewMsg.includes('# FE Guardrails Card'), 'Chinese 审查 prompt should inject FE card');
+  assert.ok(reviewMsg.includes('mandatory 4-point verdict'), 'Review prompt should include 4-point verdict reminder in header');
+
+  // Ordinary coding prompt should not append the review-only reminder in header
+  const editOut = JSON.parse(
+    runAdapter(
+      AGY_ADAPTER,
+      {
+        hookEventName: 'PreInvocation',
+        conversationId: 'edit-zh-1',
+        cwd: fx.feRepo,
+        workspacePaths: [fx.feRepo],
+        lastUserInput: '帮我修复前端组件问题',
+        transcriptPath: '',
+      },
+      fx.env
+    )
+  );
+  const editMsg = editOut.injectSteps?.[0]?.systemMessage?.systemMessage || '';
+  assert.ok(editMsg.includes('# FE Guardrails Card'));
+  assert.ok(!editMsg.includes('mandatory 4-point verdict'), 'Non-review edit prompt should not append review header reminder');
+});
